@@ -452,7 +452,10 @@ public actor CameraSession {
     }
 
     public func getThumbnail(_ handle: UInt32) async throws -> Data {
-        try await performTransaction {
+        if xApp {
+            throw PTPError.response(ResponseCode.operationNotSupported.rawValue)
+        }
+        return try await performTransaction {
             try await self.exchange(.getThumb, parameters: [handle], maximumDataLength: 8 * 1024 * 1024).data
         }
     }
@@ -470,7 +473,19 @@ public actor CameraSession {
         _ = try await perform(.getObject, parameters: [handle], sink: sink)
     }
 
-    private func downloadXAppObject(_ handle: UInt32, sink: @escaping @Sendable (Data) async throws -> Void) async throws {
+    public var supportsPartialPreviews: Bool { xApp }
+
+    public func readPreview(_ handle: UInt32,
+                            consume: @escaping @Sendable (Data) async -> Bool) async throws {
+        guard xApp else { throw PTPError.response(ResponseCode.operationNotSupported.rawValue) }
+        _ = try await performTransaction(transferring: true) {
+            try await self.downloadXAppObject(handle, preview: consume, sink: { _ in })
+            return Data()
+        }
+    }
+
+    private func downloadXAppObject(_ handle: UInt32, preview: (@Sendable (Data) async -> Bool)? = nil,
+                                    sink: @escaping @Sendable (Data) async throws -> Void) async throws {
         try await setProperty16(.compressSmall, value: 2)
         do {
             let info = try await ObjectInfo(data: operation(.getObjectInfo, parameters: [handle]))
@@ -478,17 +493,19 @@ public actor CameraSession {
             let started = Date()
             while offset < info.size {
                 try Task.checkCancellation()
-                let count = min(info.size - offset, 0x100000)
+                let limit: UInt32 = preview != nil && offset == 0 ? 128 * 1024 : 0x100000
+                let count = min(info.size - offset, limit)
                 let result = try await exchange(.getPartialObject, parameters: [handle, offset, count],
-                    sink: sink, maximumDataLength: Int(count))
+                    sink: preview == nil ? sink : nil, maximumDataLength: Int(count))
                 guard result.bytesReceived > 0 else {
                     throw PTPError.malformed("Invalid partial object length")
                 }
                 offset += UInt32(result.bytesReceived)
+                if let preview, !(await preview(result.data)) { break }
             }
             value.bytesPerSecond = Double(offset) / max(Date().timeIntervalSince(started), 0.000001)
-        } catch {
-            try? await setProperty16(.compressSmall, value: 2)
+        } catch let error as PTPError {
+            if case .response = error { try? await setProperty16(.compressSmall, value: 2) }
             throw error
         }
         try await setProperty16(.compressSmall, value: 2)

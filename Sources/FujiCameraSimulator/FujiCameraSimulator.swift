@@ -168,12 +168,12 @@ public struct FujiCameraSimulator: Sendable {
                         response = ResponseCode.noThumbnailPresent.rawValue
                     }
                 case .getPartialObject:
+                    let count = Int(try command.payload.integer(at: 8, as: UInt32.self))
                     guard modernXApp, downloadPrepared, downloadHandle == parameter,
                         let object = objects[parameter],
                         try command.payload.integer(at: 4, as: UInt32.self) == UInt32(downloadOffset),
-                        try command.payload.integer(at: 8, as: UInt32.self) == UInt32(min(object.count - downloadOffset, 0x100000))
+                        count > 0, count <= min(object.count - downloadOffset, 0x100000)
                     else { throw PTPError.malformed("Invalid XApp download sequence") }
-                    let count = min(object.count - downloadOffset, 0x100000)
                     payload = Data(object.dropFirst(downloadOffset).prefix(count))
                     downloadOffset += count
                 case .getDevicePropValue:
@@ -201,10 +201,7 @@ public struct FujiCameraSimulator: Sendable {
                             outgoing == Self.integer16(2) else {
                             throw PTPError.malformed("Unexpected XApp property write")
                         }
-                        if let handle = downloadHandle {
-                            guard downloadOffset == objects[handle]?.count else {
-                                throw PTPError.malformed("Incomplete XApp download")
-                            }
+                        if downloadHandle != nil {
                             downloadHandle = nil
                             downloadPrepared = false
                         } else {

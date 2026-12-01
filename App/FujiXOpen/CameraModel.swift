@@ -18,7 +18,59 @@ protocol CameraConnection: Sendable {
     func close() async throws
 }
 
-extension CameraSession: CameraConnection {}
+protocol PartialPreviewReading: Sendable {
+    var supportsPartialPreviews: Bool { get async }
+    func readPreview(_ handle: UInt32, consume: @escaping @Sendable (Data) async -> Bool) async throws
+}
+
+extension CameraSession: CameraConnection, PartialPreviewReading {}
+
+enum PreviewPurpose {
+    case display, prefetch, detail
+}
+
+@MainActor
+private final class PreviewRequest {
+    var wanted = true
+}
+
+private actor PreviewBuffer {
+    let filename: String
+    private var file: TransferFile?
+    private(set) var bytes = 0
+    private(set) var embedded: UIImage?
+    private(set) var writeError: Error?
+
+    init(filename: String) { self.filename = filename }
+
+    func append(_ data: Data) async throws {
+        if file == nil { file = try TransferFile(filename: filename) }
+        try await file?.write(data)
+    }
+
+    func remove() async { await file?.remove() }
+
+    func consume(_ data: Data, purpose: PreviewPurpose) async -> Bool {
+        let first = bytes == 0
+        bytes += data.count
+        if first && purpose != .detail {
+            embedded = EmbeddedJPEG.image(in: data)
+            if embedded != nil || purpose == .prefetch { return false }
+        }
+        do { try await append(data) }
+        catch { writeError = error; return false }
+        return true
+    }
+
+    func finish(purpose: PreviewPurpose) async throws -> UIImage? {
+        if let writeError { throw writeError }
+        if let embedded { return embedded }
+        guard purpose != .prefetch, let file else { return nil }
+        try await file.finish()
+        let source = CGImageSourceCreateWithURL(file.url as CFURL, nil)
+        return CameraModel.decodeImage(source, maxPixels: purpose == .detail ? 4096 : 1536)
+    }
+}
 
 protocol PhotoImporting: Sendable {
     func authorize() async throws
@@ -117,6 +169,14 @@ final class CameraModel {
         cache.countLimit = 128
         return cache
     }()
+    @ObservationIgnored private let previews: NSCache<NSNumber, UIImage> = {
+        let cache = NSCache<NSNumber, UIImage>()
+        cache.totalCostLimit = 32 * 1024 * 1024
+        return cache
+    }()
+    @ObservationIgnored private var previewRequest: PreviewRequest?
+    @ObservationIgnored private var previewWork: Task<UIImage?, Error>?
+    private(set) var readingPreview = false
     @ObservationIgnored private var missingThumbnails: Set<UInt32> = []
     @ObservationIgnored private var thumbnailUnsupported = false
     @ObservationIgnored private let keepaliveSleep: @Sendable () async throws -> Void
@@ -234,8 +294,14 @@ final class CameraModel {
 
     func openGalleryOnExistingWiFi() async {
         guard !busy, session == nil else { return }
-        do { try await connectAfterBluetoothHandoff() }
-        catch {
+        do {
+            for attempt in 0..<5 {
+                if try await connectGallery(waitForRoute: true) { return }
+                guard attempt < 4 else { break }
+                try await Task.sleep(for: .seconds(1))
+            }
+            self.error = "Couldn’t open the gallery yet. Stay on the camera’s Wi-Fi and try again."
+        } catch {
             self.error = "Couldn’t open the gallery: \(String(describing: error)). Stay on the camera’s Wi-Fi and try again."
         }
     }
@@ -287,14 +353,17 @@ final class CameraModel {
             startKeepalive()
             return true
         } catch {
-            if waitForRoute, connection == nil, let failure = error as? PTPError {
-                switch failure {
-                case .timeout, .socket(EHOSTUNREACH), .socket(ENETUNREACH), .socket(ENETDOWN),
-                     .socket(ECONNREFUSED), .socket(ETIMEDOUT), .socket(EHOSTDOWN):
+            if waitForRoute, let failure = error as? PTPError, Self.isTransientRouteFailure(failure) {
+                if connection != nil {
+                    trace.record("Waiting for camera PTP (\(failure)); cleaning up local session")
+                    try? await connection?.close()
+                    telemetryTask?.cancel()
+                    keepaliveTask?.cancel(); keepaliveTask = nil
+                    battery = nil; storages = []
+                } else {
                     trace.record("Waiting for camera network (\(failure))")
-                    return false
-                default: break
                 }
+                return false
             }
             trace.record("\(stage) failed: \(Self.transportFailure(error))")
             if connection != nil { trace.record("Cleaning up local PTP session after setup failure") }
@@ -303,6 +372,16 @@ final class CameraModel {
             keepaliveTask?.cancel(); keepaliveTask = nil
             battery = nil; storages = []
             throw error
+        }
+    }
+
+    private static func isTransientRouteFailure(_ failure: PTPError) -> Bool {
+        switch failure {
+        case .timeout, .socket(EHOSTUNREACH), .socket(ENETUNREACH), .socket(ENETDOWN),
+             .socket(ECONNREFUSED), .socket(ETIMEDOUT), .socket(EHOSTDOWN):
+            return true
+        default:
+            return false
         }
     }
 
@@ -317,6 +396,7 @@ final class CameraModel {
             }
             objects = values
             galleryRevision += 1
+            previews.removeAllObjects()
             thumbnails.removeAllObjects()
             missingThumbnails.removeAll()
             selected.formIntersection(values.map(\.id))
@@ -350,33 +430,95 @@ final class CameraModel {
         }.value
     }
 
-    func preview(for object: CameraObject) async throws -> UIImage? {
-        if object.isRAW { return await thumbnail(for: object) }
-        let generation = connectionGeneration
-        while busy || authorizing { try await Task.sleep(for: .milliseconds(60)) }
+    func preview(for object: CameraObject, purpose: PreviewPurpose = .display) async throws -> UIImage? {
         try Task.checkCancellation()
-        guard generation == connectionGeneration, let session else { throw PTPError.disconnected }
+        let start = ContinuousClock.now
+        let revision = galleryRevision
+        if object.isRAW {
+            return purpose == .display ? await thumbnail(for: object) : nil
+        }
+        if purpose == .prefetch {
+            let ext = (object.info.filename as NSString).pathExtension.lowercased()
+            guard object.format == .jpeg, ext == "jpg" || ext == "jpeg" else { return nil }
+        }
+        let key = NSNumber(value: object.id)
+        if purpose != .detail, let image = previews.object(forKey: key) {
+            if purpose == .display { recordPreview(object, source: "cache", bytes: 0, since: start) }
+            return image
+        }
+        if purpose != .prefetch { previewRequest?.wanted = false }
+        while busy || authorizing {
+            try Task.checkCancellation()
+            if purpose == .prefetch && (authorizing || !readingPreview || isBackgrounded) { return nil }
+            if let previewWork {
+                _ = await previewWork.result
+            } else {
+                try await Task.sleep(for: .milliseconds(15))
+            }
+        }
+        try Task.checkCancellation()
+        if purpose == .prefetch && isBackgrounded { return nil }
+        guard revision == galleryRevision, let session else { throw PTPError.disconnected }
         busy = true
-        return try await Task { () -> UIImage? in
-            defer { finishOperation() }
-            let file = try TransferFile(filename: object.info.filename)
+        readingPreview = true
+        let request = PreviewRequest()
+        previewRequest = request
+        let work = Task { () throws -> UIImage? in
+            defer {
+                previewWork = nil
+                previewRequest = nil
+                readingPreview = false
+                finishOperation()
+            }
+            let reader = session as? any PartialPreviewReading
+            let partial = await reader?.supportsPartialPreviews == true
+            if purpose == .prefetch && !partial { return nil }
+            let buffer = PreviewBuffer(filename: object.info.filename)
             do {
-                try await session.getObject(object.id) { try await file.write($0) }
-                try await file.finish()
-                let image = Self.decodeImage(CGImageSourceCreateWithURL(file.url as CFURL, nil), maxPixels: 4096)
-                await file.remove()
+                if partial, let reader {
+                    try await reader.readPreview(object.id) { data in
+                        guard await request.wanted else { return false }
+                        let more = await buffer.consume(data, purpose: purpose)
+                        return await request.wanted && more
+                    }
+                } else {
+                    try await session.getObject(object.id) { try await buffer.append($0) }
+                }
+                guard request.wanted, revision == galleryRevision else { throw CancellationError() }
+                let image = try await buffer.finish(purpose: purpose)
+                await buffer.remove()
+                guard request.wanted, revision == galleryRevision else { throw CancellationError() }
+                if purpose != .detail, let image, let cg = image.cgImage {
+                    previews.setObject(image, forKey: key, cost: cg.bytesPerRow * cg.height)
+                }
+                let source = await buffer.embedded == nil ? "object" : "embedded"
+                let bytes = partial ? await buffer.bytes : Int(object.info.size)
+                recordPreview(object, source: "\(purpose) \(source)", bytes: bytes, since: start)
                 return image
             } catch {
-                await file.remove()
+                await buffer.remove()
                 if let ptp = error as? PTPError { await handleCameraError(ptp) }
                 throw error
             }
-        }.value
+        }
+        previewWork = work
+        return try await withTaskCancellationHandler {
+            try await work.value
+        } onCancel: {
+            Task { @MainActor in request.wanted = false }
+        }
     }
 
-    private static func decodeImage(_ source: CGImageSource?, maxPixels: Int) -> UIImage? {
+    private func recordPreview(_ object: CameraObject, source: String, bytes: Int, since start: ContinuousClock.Instant) {
+        let duration = start.duration(to: .now).components
+        let ms = duration.seconds * 1000 + duration.attoseconds / 1_000_000_000_000_000
+        trace.record("Preview \(object.info.filename) \(source): \(bytes) bytes, \(ms) ms")
+    }
+
+    nonisolated fileprivate static func decodeImage(_ source: CGImageSource?, maxPixels: Int) -> UIImage? {
         guard let source, let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceShouldCacheImmediately: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceThumbnailMaxPixelSize: maxPixels,
         ] as CFDictionary) else { return nil }
@@ -445,10 +587,11 @@ final class CameraModel {
     }
 
     private func save(_ pending: [CameraObject]) async {
-        guard !busy, !authorizing, session != nil else { return }
+        guard (!busy || readingPreview), !authorizing, session != nil else { return }
         guard !pending.isEmpty else { return }
         let generation = connectionGeneration
         authorizing = true
+        previewRequest?.wanted = false
         error = nil
         do { try await importer.authorize() }
         catch {
@@ -456,6 +599,7 @@ final class CameraModel {
             authorizing = false
             return
         }
+        if let previewWork { _ = await previewWork.result }
         if let statusRefresh { await statusRefresh.value }
         authorizing = false
         guard generation == connectionGeneration, !busy, let session else { return }
@@ -523,6 +667,7 @@ final class CameraModel {
         connectedCamera = nil
         device = nil; battery = nil; storages = []; objects = []; selected = []
         galleryRevision += 1
+        previews.removeAllObjects()
         thumbnails.removeAllObjects(); missingThumbnails.removeAll(); thumbnailUnsupported = false
         completed = []; fileProgress = [:]; transferSummary = nil; overallProgress = 0
         telemetry = ConnectionTelemetry()

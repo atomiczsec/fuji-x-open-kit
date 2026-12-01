@@ -2,13 +2,13 @@
 
 # Fuji Kit
 
-Fuji Kit connects Fujifilm cameras to an iOS app and provides a Swift SDK for building your own tools.
+Fuji Kit connects Fujifilm cameras that use the XApp connection workflow to an iOS app and provides a Swift SDK for building your own tools.
 
 - **Use the app:** Pair your camera, connect to its Wi-Fi, and save JPEG and RAW photos to Photos.
 - **Build with the SDK:** [Add FujiKit to your Swift package](#fujikit-swift-library).
 - **Try without a camera:** [Run the simulator](#try-it-without-a-camera).
 
-The app connection flow has been tested with the X-T30 III. Other models may behave differently; see [Status](#status).
+Intended for cameras that use Fujifilm’s XApp Bluetooth → Wi-Fi handoff. Hardware verification so far covers the X-T30 III only; other models may behave differently. See [Status](#status).
 
 ## iOS app
 
@@ -18,7 +18,7 @@ You need Xcode and an iPhone running iOS 17 or later.
 
 1. Open [App/FujiXOpen.xcodeproj](App/FujiXOpen.xcodeproj) in Xcode. Under **Signing & Capabilities**, select your team. A free **Personal Team** works for the default build; use a unique bundle identifier if needed.
 2. Select the **FujiXOpen** scheme and your iPhone, then click **Run**.
-3. On the X-T30 III (or other newer models that use Fuji X app), turn Airplane Mode off and Bluetooth on in **MENU/OK → Network/USB Setting**. From the shooting display, choose **DISP/BACK → Bluetooth → PAIRING**.
+3. On your camera, turn Airplane Mode off and Bluetooth on in **MENU/OK → Network/USB Setting**. From the shooting display, choose **DISP/BACK → Bluetooth → PAIRING**.
 4. In the app, tap **Pair a camera**, select the camera, and confirm matching codes if prompted. Keep the camera awake on the shooting display while the app starts Wi-Fi.
 5. Join the network shown in **Join camera Wi-Fi** using **Settings → Wi-Fi**. Return to the app and tap **I’ve joined** if the gallery hasn’t opened.
 
@@ -69,7 +69,7 @@ For Bluetooth image browsing, supply your platform’s `GATTPeripheral` to `Fuji
 
 ## Status
 
-The iOS connection flow has been tested on the Fujifilm X-T30 III, but the project is not hardware-certified and other models may behave differently. Live view and remote capture are out of scope. RAW import depends on iOS support and hasn’t been verified with real RAF files.
+Fuji Kit targets Fujifilm cameras that use the XApp connection workflow. Hardware verification so far covers the Fujifilm X-T30 III only; other models are untested and may behave differently. The project is not hardware-certified. Live view and remote capture are out of scope. RAW import depends on iOS support and hasn’t been verified with real RAF files.
 
 ## Development
 

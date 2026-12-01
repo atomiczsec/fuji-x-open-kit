@@ -25,10 +25,16 @@ struct ManualHandoffTestView: View {
             UIImage(systemName: "mountain.2.fill")?.withTintColor(.white).draw(in: CGRect(x: 80, y: 55, width: 240, height: 190))
         }
         let model = CameraModel(importer: FixturePhotoImporter(), makeSession: { _, _ in FixtureGallery(jpeg: jpeg) })
-        model.pairing = CameraPairing(bluetooth: bluetooth, store: MemoryCameraStore(), connectWhenReachable: { [weak model] in
-            guard alreadyJoined, let model else { return false }
-            return try await model.connectGallery(waitForRoute: true)
-        }) { [weak model] in
+        let reachable: (@MainActor () async throws -> Bool)?
+        if alreadyJoined {
+            reachable = { [weak model] in
+                guard let model else { return false }
+                return try await model.connectGallery(waitForRoute: true)
+            }
+        } else {
+            reachable = nil
+        }
+        model.pairing = CameraPairing(bluetooth: bluetooth, store: MemoryCameraStore(), connectWhenReachable: reachable) { [weak model] in
             try await model?.connectAfterBluetoothHandoff()
         }
         _model = State(initialValue: model)
@@ -109,7 +115,7 @@ actor PairingPeripheral: GATTPeripheral {
     func read(_ characteristic: GATTCharacteristic) throws -> [UInt8] {
         switch characteristic {
         case FujiBLE.Pairing.status: return [7, 0x96, 0, 0]
-        case FujiBLE.Information.name: return Array("X-T30 III".utf8)
+        case FujiBLE.Information.name: return Array("Gavin’s X-T30 III".utf8)
         case FujiBLE.WiFi.ssid: return Array("FUJIFILM-X-T30-III".utf8)
         case FujiBLE.WiFi.password:
             if let password { return Array(password.utf8) }

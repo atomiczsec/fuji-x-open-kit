@@ -16,6 +16,7 @@ final class ManualWiFiTests: XCTestCase {
         let title = app.staticTexts["Fuji Kit"]
         XCTAssertTrue(title.waitForExistence(timeout: 5))
         assertCentered(title, in: app)
+        XCTAssertTrue(app.staticTexts["For Fujifilm cameras that use the XApp connection workflow."].exists)
         assertCentered(app.buttons["Pair a camera"], in: app)
         openPairing(in: app)
         let camera = app.buttons["X-T30 III"]
@@ -87,6 +88,10 @@ final class ManualWiFiTests: XCTestCase {
         XCTAssertTrue(preview.waitForExistence(timeout: 5))
         preview.tap()
         XCTAssertTrue(app.navigationBars["DSCF0001.JPG"].waitForExistence(timeout: 5))
+        app.buttons["Next photo"].tap()
+        XCTAssertTrue(app.navigationBars["DSCF0002.RAF"].waitForExistence(timeout: 5))
+        app.buttons["Previous photo"].tap()
+        XCTAssertTrue(app.navigationBars["DSCF0001.JPG"].waitForExistence(timeout: 5))
         app.buttons["Done"].tap()
 
         let select = app.buttons["Select DSCF0001.JPG"]
@@ -107,7 +112,7 @@ final class ManualWiFiTests: XCTestCase {
 
         options.tap()
         app.buttons["Disconnect"].tap()
-        let reconnect = app.buttons["Connect to X-T30 III"]
+        let reconnect = app.buttons["Connect to Gavin’s X-T30 III"]
         XCTAssertTrue(reconnect.waitForExistence(timeout: 5))
         reconnect.tap()
         XCTAssertTrue(joined.waitForExistence(timeout: 5))

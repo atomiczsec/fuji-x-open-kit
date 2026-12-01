@@ -45,6 +45,7 @@ struct ContentView: View {
     @State private var showManual = false
     @State private var showCameraDetails = false
     @State private var showDiagnostics = false
+    @State private var previewOpenedAt = ContinuousClock.now
     @State private var previewObject: CameraObject?
     @AppStorage("cameraDiagnosticsEnabled") private var diagnosticsEnabled = false
     var body: some View {
@@ -73,7 +74,7 @@ struct ContentView: View {
                 .tint(.teal)
         }
         .fullScreenCover(item: $previewObject) { object in
-            CameraPhotoPreview(model: model, objects: model.visibleObjects, initial: object.id)
+            CameraPhotoPreview(model: model, objects: model.visibleObjects, initial: object.id, openedAt: previewOpenedAt)
                 .tint(.teal)
         }
         .onChange(of: model.device != nil) { _, connected in
@@ -99,11 +100,16 @@ struct ContentView: View {
         CenteredCameraLayout {
             VStack(spacing: 24) {
                 VStack(spacing: 14) {
-                    Image(systemName: "camera.aperture")
-                        .font(.system(size: 54, weight: .light))
-                        .foregroundStyle(.teal)
+                    Image("FujiStamp")
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 160, height: 160)
                         .accessibilityHidden(true)
                     Text("Fuji Kit").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
+                    Text("For Fujifilm cameras that use the XApp connection workflow.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
                 }
                 let camera = model.pairing.savedCamera
                 CameraPrimaryButton {
@@ -255,7 +261,7 @@ struct ContentView: View {
                     emptyGallery("No \(model.filter.rawValue) photos.")
                 }
                 if model.authorizing {
-                    ProgressView("Allow Photos access…")
+                    ProgressView("Preparing to save…")
                 } else if model.busy && !model.loadingThumbnail {
                     if !model.fileProgress.isEmpty && model.transferSummary == nil {
                         ProgressView("Saving photos…", value: model.overallProgress)
@@ -275,7 +281,7 @@ struct ContentView: View {
                 CameraPrimaryButton { Task { await model.saveSelected() } } label: {
                     Label("Save to Photos (\(model.selected.count))", systemImage: "square.and.arrow.down")
                 }
-                .disabled(model.busy || model.authorizing)
+                .disabled((model.busy && !model.readingPreview) || model.authorizing)
                 .frame(maxWidth: cameraColumnWidth)
                 .padding(.horizontal, 24)
                 .padding(.vertical, 12)
@@ -330,9 +336,12 @@ struct ContentView: View {
                 }
                 .buttonStyle(.borderless)
                 .accessibilityLabel(selected ? "Deselect \(object.info.filename)" : "Select \(object.info.filename)")
-                .disabled((model.busy && !model.loadingThumbnail) || model.authorizing)
+                .disabled((model.busy && !model.loadingThumbnail && !model.readingPreview) || model.authorizing)
             }
-            Button { previewObject = object } label: {
+            Button {
+                previewOpenedAt = .now
+                previewObject = object
+            } label: {
                 photoRowLabel(object, saved: saved)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())

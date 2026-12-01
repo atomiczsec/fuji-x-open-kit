@@ -285,8 +285,11 @@ final class CameraPairing {
         }
         manualJoin = credentials
         progress = .connecting
-        try await connectCamera()
-        manualJoin = nil
+        if try await openGalleryWhenReachable(sleep: { try await Task.sleep(for: $0) }) {
+            return
+        }
+        progress = nil
+        trace.record("Waiting for camera gallery after Wi-Fi join")
     }
 
     private var startupTimeoutMessage: String {
@@ -299,9 +302,10 @@ final class CameraPairing {
     func waitForCameraWiFi(sleep: (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) async {
         guard let connectWhenReachable else { return }
         var delay = Duration.seconds(4)
-        while manualJoin != nil, error == nil {
+        var softMisses = 0
+        while manualJoin != nil {
             do { try await sleep(delay) } catch { return }
-            guard !Task.isCancelled, manualJoin != nil, error == nil else { return }
+            guard !Task.isCancelled, manualJoin != nil else { return }
             guard !isWorking else { continue }
             automaticJoinInFlight = true
             defer {
@@ -311,18 +315,27 @@ final class CameraPairing {
             do {
                 if try await connectWhenReachable() {
                     trace.record("Camera reachable. Gallery connected automatically.")
+                    error = nil
                     manualJoin = nil
                     return
                 }
+                softMisses += 1
+                if softMisses == 3 {
+                    error = "Still waiting for the camera gallery. If the camera shows an error, turn it off and on, then Connect again."
+                }
             } catch {
-                if !Task.isCancelled, manualJoin != nil { pairingFailed(error) }
-                return
+                if !Task.isCancelled, manualJoin != nil {
+                    pairingFailed(error)
+                    softMisses = 0
+                }
             }
             delay = min(delay + .seconds(4), .seconds(12))
         }
     }
 
-    func continueAfterManualJoin() async {
+    func continueAfterManualJoin(
+        sleep: (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+    ) async {
         guard progress == nil, manualJoin != nil else { return }
         if automaticJoinInFlight {
             progress = .connecting
@@ -332,9 +345,31 @@ final class CameraPairing {
         progress = .connecting; error = nil
         defer { progress = nil }
         do {
-            try await connectCamera()
-            manualJoin = nil
+            if try await openGalleryWhenReachable(sleep: sleep) { return }
+            error = "The camera network is up, but the gallery isn’t reachable yet. Stay on the camera Wi-Fi and try again."
         } catch { pairingFailed(error) }
+    }
+
+    private func openGalleryWhenReachable(
+        sleep: (Duration) async throws -> Void
+    ) async throws -> Bool {
+        if let connectWhenReachable {
+            for attempt in 0..<5 {
+                if try await connectWhenReachable() {
+                    manualJoin = nil
+                    error = nil
+                    return true
+                }
+                guard attempt < 4, manualJoin != nil else { break }
+                try await sleep(.seconds(1))
+                guard manualJoin != nil else { return false }
+            }
+            return false
+        }
+        try await connectCamera()
+        manualJoin = nil
+        error = nil
+        return true
     }
 
     func forget() async {
