@@ -30,14 +30,19 @@ struct CameraPhotoThumbnail: View {
 struct CameraPhotoPreview: View {
     let model: CameraModel
     let objects: [CameraObject]
+    @State private var navigationStart: ContinuousClock.Instant
+    @State private var action = "tap"
     @State private var current: UInt32
     @State private var loaded: UInt32?
     @State private var image: UIImage?
     @State private var failure: String?
+    @State private var direction = 1
+    @State private var detailRequested = false
     @State private var retry = 0
     @Environment(\.dismiss) private var dismiss
 
-    init(model: CameraModel, objects: [CameraObject], initial: UInt32) {
+    init(model: CameraModel, objects: [CameraObject], initial: UInt32, openedAt: ContinuousClock.Instant) {
+        _navigationStart = State(initialValue: openedAt)
         self.model = model
         self.objects = objects
         _current = State(initialValue: initial)
@@ -50,7 +55,14 @@ struct CameraPhotoPreview: View {
                     let object = objects[index]
                     Group {
                         if loaded == object.id, let image {
-                            ZoomableCameraImage(image: image, page: move)
+                            ZoomableCameraImage(image: image, page: move, requestDetail: {
+                                if !object.isRAW { detailRequested = true }
+                            })
+                                .id(object.id)
+                                .onAppear {
+                                    let elapsed = navigationStart.duration(to: .now)
+                                    model.trace.record("First image \(action) \(object.info.filename) \(elapsed)")
+                                }
                                 .accessibilityLabel(object.info.filename)
                         } else {
                             Group {
@@ -101,9 +113,9 @@ struct CameraPhotoPreview: View {
                                     .buttonStyle(.borderedProminent)
                             }
                             .controlSize(.large)
-                            .disabled(model.busy || model.authorizing)
+                            .disabled((model.busy && !model.readingPreview) || model.authorizing)
                         }
-                        if model.authorizing { ProgressView("Allow Photos access…") }
+                        if model.authorizing { ProgressView("Preparing to save…") }
                         if let progress = model.fileProgress[object.id], model.busy {
                             ProgressView(value: progress)
                         }
@@ -120,21 +132,37 @@ struct CameraPhotoPreview: View {
             .navigationTitle(objects.first { $0.id == current }?.info.filename ?? "Preview")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }
-            .task(id: [Int(current), retry]) {
+            .task(id: [Int(current), retry, detailRequested ? 1 : 0]) {
                 guard let object = objects.first(where: { $0.id == current }) else { return }
+                if detailRequested && loaded == current {
+                    do {
+                        let detail = try await model.preview(for: object, purpose: .detail)
+                        if !Task.isCancelled, current == object.id, let detail { image = detail }
+                    } catch {
+                        if !Task.isCancelled { detailRequested = false }
+                    }
+                    return
+                }
                 loaded = nil
                 image = nil
                 failure = nil
                 do {
                     let result = try await model.preview(for: object)
-                    guard !Task.isCancelled else { return }
+                    guard !Task.isCancelled, current == object.id else { return }
                     image = result
                     failure = object.isRAW ? "No RAW thumbnail available" : "Preview unavailable"
+                } catch is CancellationError {
+                    if !Task.isCancelled, current == object.id { retry += 1 }
+                    return
                 } catch {
-                    guard !Task.isCancelled else { return }
+                    guard !Task.isCancelled, current == object.id else { return }
                     failure = "Couldn’t load preview"
                 }
                 loaded = object.id
+                if image != nil, let index = objects.firstIndex(where: { $0.id == current }),
+                   objects.indices.contains(index + direction) {
+                    _ = try? await model.preview(for: objects[index + direction], purpose: .prefetch)
+                }
             }
         }
     }
@@ -142,6 +170,10 @@ struct CameraPhotoPreview: View {
     private func move(_ offset: Int) {
         guard let index = objects.firstIndex(where: { $0.id == current }),
               objects.indices.contains(index + offset) else { return }
+        detailRequested = false
+        action = "swipe"
+        navigationStart = .now
+        direction = offset
         current = objects[index + offset].id
     }
 }
@@ -149,13 +181,14 @@ struct CameraPhotoPreview: View {
 private struct ZoomableCameraImage: UIViewRepresentable {
     let image: UIImage
     let page: (Int) -> Void
+    let requestDetail: () -> Void
 
     func makeUIView(context: Context) -> ZoomScrollView { ZoomScrollView() }
 
     func updateUIView(_ view: ZoomScrollView, context: Context) {
         view.page = page
+        view.requestDetail = requestDetail
         guard view.photo.image !== image else { return }
-        view.setZoomScale(1, animated: false)
         view.photo.image = image
     }
 }
@@ -163,6 +196,7 @@ private struct ZoomableCameraImage: UIViewRepresentable {
 private final class ZoomScrollView: UIScrollView, UIScrollViewDelegate {
     let photo = UIImageView()
     var page: ((Int) -> Void)?
+    var requestDetail: (() -> Void)?
     private var pageSwipes: [UISwipeGestureRecognizer] = []
 
     init() {
@@ -201,6 +235,7 @@ private final class ZoomScrollView: UIScrollView, UIScrollViewDelegate {
 
     func scrollViewDidZoom(_ scrollView: UIScrollView) {
         let zoomed = zoomScale > minimumZoomScale
+        if zoomed { requestDetail?() }
         panGestureRecognizer.isEnabled = zoomed
         for swipe in pageSwipes { swipe.isEnabled = !zoomed }
     }

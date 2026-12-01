@@ -143,6 +143,59 @@ final class XAppSessionTests: XCTestCase {
         try await simulator.value
     }
 
+    func testPreviewCanStopAtPrefixAndResumeNormalCameraOperations() async throws {
+        var configuration = FujiCameraSimulator.Configuration()
+        configuration.xApp = true
+        let photo = Data((0..<(128 * 1024 + 1097)).map { UInt8(truncatingIfNeeded: $0) })
+        configuration.objects[1] = photo
+        let (client, server) = InMemoryTransport.pair()
+        let simulator = Task { try await FujiCameraSimulator(configuration: configuration).serve(transport: server) }
+        let session = CameraSession(transport: client)
+        try await session.connect(mode: .bluetoothXApp)
+
+        let prefix = Collector()
+        try await session.readPreview(1) { data in
+            await prefix.append(data)
+            return false
+        }
+        let bounded = await prefix.chunks
+        XCTAssertEqual(bounded, [Data(photo.prefix(128 * 1024))])
+
+        let fallback = Collector()
+        try await session.readPreview(1) { data in
+            await fallback.append(data)
+            return true
+        }
+        let chunks = await fallback.chunks
+        XCTAssertEqual(chunks, [Data(photo.prefix(128 * 1024)), Data(photo.suffix(1097))])
+        let original = Collector()
+        try await session.getObject(1) { await original.append($0) }
+        let saved = await original.data()
+        XCTAssertEqual(saved, photo)
+        try await session.close()
+        try await simulator.value
+    }
+
+    func testXAppSkipsGetThumbWithoutClosingSession() async throws {
+        var configuration = FujiCameraSimulator.Configuration()
+        configuration.xApp = true
+        configuration.thumbnails[1] = Data([0xFF, 0xD8, 0xFF, 0xD9])
+        let (client, server) = InMemoryTransport.pair()
+        let simulator = Task { try await FujiCameraSimulator(configuration: configuration).serve(transport: server) }
+        let session = CameraSession(transport: client)
+        try await session.connect(mode: .bluetoothXApp)
+        do {
+            _ = try await session.getThumbnail(1)
+            XCTFail("XApp mode should not send GetThumb")
+        } catch {
+            XCTAssertEqual(error as? PTPError, .response(ResponseCode.operationNotSupported.rawValue))
+        }
+        let info = try await session.getObjectInfo(1)
+        XCTAssertEqual(info.filename, "DSCF0001.JPG")
+        try await session.close()
+        try await simulator.value
+    }
+
     func testSimulatorRejectsLegacyInitializationInXAppMode() async throws {
         var configuration = FujiCameraSimulator.Configuration()
         configuration.xApp = true

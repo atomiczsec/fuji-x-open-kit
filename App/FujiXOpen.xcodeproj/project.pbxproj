@@ -11,6 +11,7 @@
 		A00000000000000000000025 /* FujiKit in Frameworks */ = {isa = PBXBuildFile; productRef = A00000000000000000000022 /* FujiKit */; };
 		A00000000000000000000026 /* FujiCameraSimulator in Frameworks */ = {isa = PBXBuildFile; productRef = A00000000000000000000023 /* FujiCameraSimulator */; };
 		A00000000000000000000062 /* FujiXOpen/CameraModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000060 /* FujiXOpen/CameraModel.swift */; };
+		A00000000000000000000082 /* FujiXOpen/EmbeddedJPEG.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000081 /* FujiXOpen/EmbeddedJPEG.swift */; };
 		A00000000000000000000063 /* FujiXOpen/PhotoLibraryImporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000061 /* FujiXOpen/PhotoLibraryImporter.swift */; };
 		A00000000000000000000066 /* FujiXOpen/CameraPairing.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000064 /* FujiXOpen/CameraPairing.swift */; };
 		A00000000000000000000067 /* FujiXOpen/CameraBluetooth.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000065 /* FujiXOpen/CameraBluetooth.swift */; };
@@ -31,6 +32,7 @@
 		A00000000000000000000008 /* FujiXOpen.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = FujiXOpen.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		A00000000000000000000009 /* FujiXOpenTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = FujiXOpenTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		A00000000000000000000060 /* FujiXOpen/CameraModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FujiXOpen/CameraModel.swift; sourceTree = "<group>"; };
+		A00000000000000000000081 /* FujiXOpen/EmbeddedJPEG.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FujiXOpen/EmbeddedJPEG.swift; sourceTree = "<group>"; };
 		A00000000000000000000061 /* FujiXOpen/PhotoLibraryImporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FujiXOpen/PhotoLibraryImporter.swift; sourceTree = "<group>"; };
 		A00000000000000000000064 /* FujiXOpen/CameraPairing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FujiXOpen/CameraPairing.swift; sourceTree = "<group>"; };
 		A00000000000000000000065 /* FujiXOpen/CameraBluetooth.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FujiXOpen/CameraBluetooth.swift; sourceTree = "<group>"; };
@@ -72,6 +74,7 @@
 				A00000000000000000000006 /* FujiXOpen */,
 				A00000000000000000000007 /* FujiXOpenTests */,
 				A00000000000000000000060 /* FujiXOpen/CameraModel.swift */,
+				A00000000000000000000081 /* FujiXOpen/EmbeddedJPEG.swift */,
 				A00000000000000000000061 /* FujiXOpen/PhotoLibraryImporter.swift */,
 				A00000000000000000000064 /* FujiXOpen/CameraPairing.swift */,
 				A00000000000000000000065 /* FujiXOpen/CameraBluetooth.swift */,
@@ -236,6 +239,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				A00000000000000000000062 /* FujiXOpen/CameraModel.swift in Sources */,
+				A00000000000000000000082 /* FujiXOpen/EmbeddedJPEG.swift in Sources */,
 				A00000000000000000000063 /* FujiXOpen/PhotoLibraryImporter.swift in Sources */,
 				A00000000000000000000066 /* FujiXOpen/CameraPairing.swift in Sources */,
 				A00000000000000000000067 /* FujiXOpen/CameraBluetooth.swift in Sources */,
@@ -294,13 +298,14 @@
 		A00000000000000000000052 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = "$(CAMERA_WIFI_ENTITLEMENTS_$(HOTSPOT_AUTOJOIN))";
 				CODE_SIGN_STYLE = Automatic;
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "Fuji X Open";
-				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "Pair with your Fujifilm camera and turn on its Wi-Fi to browse and transfer photos.";
-				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Connect to your Fujifilm camera over its Wi-Fi to browse and transfer photos.";
+				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "Pair with an XApp-compatible Fujifilm camera and turn on its Wi-Fi to browse and transfer photos.";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Connect to an XApp-compatible Fujifilm camera over its Wi-Fi to browse and transfer photos.";
 				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "Save selected camera photos directly to your photo library.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
@@ -314,13 +319,14 @@
 		A00000000000000000000053 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = "$(CAMERA_WIFI_ENTITLEMENTS_$(HOTSPOT_AUTOJOIN))";
 				CODE_SIGN_STYLE = Automatic;
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "Fuji X Open";
-				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "Pair with your Fujifilm camera and turn on its Wi-Fi to browse and transfer photos.";
-				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Connect to your Fujifilm camera over its Wi-Fi to browse and transfer photos.";
+				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "Pair with an XApp-compatible Fujifilm camera and turn on its Wi-Fi to browse and transfer photos.";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Connect to an XApp-compatible Fujifilm camera over its Wi-Fi to browse and transfer photos.";
 				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "Save selected camera photos directly to your photo library.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
