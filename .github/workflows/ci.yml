@@ -1,23 +1,11 @@
 name: Swift
 on:
+  workflow_dispatch:
   push:
-    paths:
-      - 'Sources/**'
-      - 'Tests/**'
-      - 'App/**'
-      - 'Package.swift'
-      - 'Package.resolved'
-      - 'Scripts/**'
-      - '.github/workflows/**'
-  pull_request:
-    paths:
-      - 'Sources/**'
-      - 'Tests/**'
-      - 'App/**'
-      - 'Package.swift'
-      - 'Package.resolved'
-      - 'Scripts/**'
-      - '.github/workflows/**'
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+      - '[0-9]+.[0-9]+.[0-9]+'
+
 jobs:
   no-comments:
     runs-on: ubuntu-latest
