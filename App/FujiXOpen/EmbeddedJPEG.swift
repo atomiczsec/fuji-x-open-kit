@@ -64,7 +64,7 @@ enum EmbeddedJPEG {
               let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceShouldCacheImmediately: true,
-                kCGImageSourceThumbnailMaxPixelSize: 1536,
+                kCGImageSourceThumbnailMaxPixelSize: 240,
               ] as CFDictionary),
               CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete else { return nil }
         let orientation = field(0x0112, in: thumb, type: 3) ?? field(0x0112, in: main, type: 3) ?? 1

@@ -53,9 +53,12 @@ private actor PreviewBuffer {
     func consume(_ data: Data, purpose: PreviewPurpose) async -> Bool {
         let first = bytes == 0
         bytes += data.count
-        if first && purpose != .detail {
+        if first && purpose == .prefetch {
             embedded = EmbeddedJPEG.image(in: data)
-            if embedded != nil || purpose == .prefetch { return false }
+            if embedded == nil, data.suffix(2) == Data([0xff, 0xd9]) {
+                embedded = CameraModel.decodeImage(CGImageSourceCreateWithData(data as CFData, nil), maxPixels: 240)
+            }
+            return false
         }
         do { try await append(data) }
         catch { writeError = error; return false }
@@ -68,7 +71,14 @@ private actor PreviewBuffer {
         guard purpose != .prefetch, let file else { return nil }
         try await file.finish()
         let source = CGImageSourceCreateWithURL(file.url as CFURL, nil)
-        return CameraModel.decodeImage(source, maxPixels: purpose == .detail ? 4096 : 1536)
+        var limit = 4096
+        if purpose == .display, let source,
+           let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+           let width = properties[kCGImagePropertyPixelWidth] as? Int,
+           let height = properties[kCGImagePropertyPixelHeight] as? Int {
+            limit = min(limit, max(1536, (max(width, height) + 1) / 2))
+        }
+        return CameraModel.decodeImage(source, maxPixels: limit)
     }
 }
 
@@ -403,15 +413,35 @@ final class CameraModel {
         } catch { await handleCameraError(error) }
     }
 
+    func cachedPreview(for object: CameraObject) -> UIImage? {
+        previews.object(forKey: NSNumber(value: object.id))
+    }
+
+    func cachedThumbnail(for object: CameraObject) -> UIImage? {
+        thumbnails.object(forKey: NSNumber(value: object.id))
+    }
+
     func thumbnail(for object: CameraObject) async -> UIImage? {
+        if let image = cachedThumbnail(for: object) { return image }
         let revision = galleryRevision
-        while busy || authorizing {
+        let partial = await (session as? any PartialPreviewReading)?.supportsPartialPreviews == true
+        while busy || authorizing || isBackgrounded {
             do { try await Task.sleep(for: .milliseconds(60)) } catch { return nil }
         }
         guard !Task.isCancelled, revision == galleryRevision, let session else { return nil }
         let key = NSNumber(value: object.id)
         if let image = thumbnails.object(forKey: key) { return image }
         guard !thumbnailUnsupported, !missingThumbnails.contains(object.id) else { return nil }
+        if partial {
+            guard !object.isRAW else { return nil }
+            do {
+                let image = try await preview(for: object, purpose: .prefetch)
+                if image == nil, !Task.isCancelled, revision == galleryRevision {
+                    missingThumbnails.insert(object.id)
+                }
+                return image
+            } catch { return nil }
+        }
         busy = true; loadingThumbnail = true
         return await Task { () -> UIImage? in
             defer { loadingThumbnail = false; finishOperation() }
@@ -440,10 +470,12 @@ final class CameraModel {
         if purpose == .prefetch {
             let ext = (object.info.filename as NSString).pathExtension.lowercased()
             guard object.format == .jpeg, ext == "jpg" || ext == "jpeg" else { return nil }
+            if let image = cachedThumbnail(for: object) { return image }
+            if missingThumbnails.contains(object.id) { return nil }
         }
         let key = NSNumber(value: object.id)
-        if purpose != .detail, let image = previews.object(forKey: key) {
-            if purpose == .display { recordPreview(object, source: "cache", bytes: 0, since: start) }
+        if purpose == .display, let image = cachedPreview(for: object) {
+            recordPreview(object, source: "cache", bytes: 0, since: start)
             return image
         }
         if purpose != .prefetch { previewRequest?.wanted = false }
@@ -460,6 +492,7 @@ final class CameraModel {
         if purpose == .prefetch && isBackgrounded { return nil }
         guard revision == galleryRevision, let session else { throw PTPError.disconnected }
         busy = true
+        loadingThumbnail = purpose == .prefetch
         readingPreview = true
         let request = PreviewRequest()
         previewRequest = request
@@ -467,6 +500,7 @@ final class CameraModel {
             defer {
                 previewWork = nil
                 previewRequest = nil
+                loadingThumbnail = false
                 readingPreview = false
                 finishOperation()
             }
@@ -488,7 +522,14 @@ final class CameraModel {
                 let image = try await buffer.finish(purpose: purpose)
                 await buffer.remove()
                 guard request.wanted, revision == galleryRevision else { throw CancellationError() }
-                if purpose != .detail, let image, let cg = image.cgImage {
+                if purpose == .prefetch, let image {
+                    thumbnails.setObject(image, forKey: key)
+                } else if purpose == .display, let image, let cg = image.cgImage {
+                    if cachedThumbnail(for: object) == nil,
+                       let small = await image.byPreparingThumbnail(ofSize: CGSize(width: 240, height: 240)) {
+                        guard request.wanted, revision == galleryRevision else { throw CancellationError() }
+                        thumbnails.setObject(small, forKey: key)
+                    }
                     previews.setObject(image, forKey: key, cost: cg.bytesPerRow * cg.height)
                 }
                 let source = await buffer.embedded == nil ? "object" : "embedded"

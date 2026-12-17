@@ -21,6 +21,9 @@ struct CameraPhotoThumbnail: View {
         .accessibilityHidden(true)
         .task(id: [model.galleryRevision, paused ? 1 : 0]) {
             guard !paused else { return }
+            image = model.cachedThumbnail(for: object)
+            guard image == nil else { return }
+            do { try await Task.sleep(for: .milliseconds(180)) } catch { return }
             let result = await model.thumbnail(for: object)
             if !Task.isCancelled { image = result }
         }
@@ -88,30 +91,39 @@ struct CameraPhotoPreview: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
 
                     VStack(spacing: 12) {
-                        HStack(spacing: 12) {
+                        Text("\(index + 1) of \(objects.count)")
+                            .font(.subheadline).monospacedDigit().foregroundStyle(.secondary)
+                        HStack(spacing: 16) {
                             Button { move(-1) } label: {
-                                Label("Previous photo", systemImage: "chevron.backward").labelStyle(.iconOnly)
-                                    .frame(width: 44, height: 44).contentShape(Rectangle())
+                                Label("Previous photo", systemImage: "chevron.backward")
+                                    .frame(maxWidth: .infinity, minHeight: 30)
                             }.disabled(index == 0)
-                            Text("\(index + 1) of \(objects.count)")
-                                .font(.subheadline).monospacedDigit().foregroundStyle(.secondary)
                             Button { move(1) } label: {
-                                Label("Next photo", systemImage: "chevron.forward").labelStyle(.iconOnly)
-                                    .frame(width: 44, height: 44).contentShape(Rectangle())
+                                Label("Next photo", systemImage: "chevron.forward")
+                                    .frame(maxWidth: .infinity, minHeight: 30)
                             }.disabled(index + 1 == objects.count)
                         }
+                        .labelStyle(.iconOnly)
+                        .font(.title2.bold())
+                        .buttonStyle(.bordered)
+                        .controlSize(.large)
                         if model.completed.contains(object.id) {
                             Label("Saved", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
                         } else {
                             HStack(spacing: 16) {
-                                Button(model.selected.contains(object.id) ? "Deselect" : "Select") {
+                                Button {
                                     if model.selected.contains(object.id) { model.selected.remove(object.id) }
                                     else { model.selected.insert(object.id) }
+                                } label: {
+                                    Text(model.selected.contains(object.id) ? "Deselect" : "Select")
+                                        .frame(maxWidth: .infinity, minHeight: 30)
                                 }
                                 .buttonStyle(.bordered)
-                                Button("Save photo") { Task { await model.savePhoto(object) } }
-                                    .buttonStyle(.borderedProminent)
+                                CameraPrimaryButton { Task { await model.savePhoto(object) } } label: {
+                                    Text("Save photo")
+                                }
                             }
+                            .font(.headline)
                             .controlSize(.large)
                             .disabled((model.busy && !model.readingPreview) || model.authorizing)
                         }
@@ -143,13 +155,17 @@ struct CameraPhotoPreview: View {
                     }
                     return
                 }
-                loaded = nil
-                image = nil
+                let cached = model.cachedPreview(for: object)
+                image = cached ?? model.cachedThumbnail(for: object)
+                loaded = image == nil ? nil : object.id
                 failure = nil
                 do {
+                    if !object.isRAW, cached == nil {
+                        try await Task.sleep(for: .milliseconds(220))
+                    }
                     let result = try await model.preview(for: object)
                     guard !Task.isCancelled, current == object.id else { return }
-                    image = result
+                    image = result ?? image
                     failure = object.isRAW ? "No RAW thumbnail available" : "Preview unavailable"
                 } catch is CancellationError {
                     if !Task.isCancelled, current == object.id { retry += 1 }

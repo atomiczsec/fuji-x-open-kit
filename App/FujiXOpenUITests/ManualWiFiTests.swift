@@ -88,6 +88,13 @@ final class ManualWiFiTests: XCTestCase {
         XCTAssertTrue(preview.waitForExistence(timeout: 5))
         preview.tap()
         XCTAssertTrue(app.navigationBars["DSCF0001.JPG"].waitForExistence(timeout: 5))
+        let saveSize = app.buttons["Save photo"].frame.size
+        for name in ["Previous photo", "Next photo"] {
+            let size = app.buttons[name].frame.size
+            XCTAssertEqual(size.width, saveSize.width, accuracy: 1)
+            XCTAssertEqual(size.height, saveSize.height, accuracy: 1)
+            XCTAssertGreaterThanOrEqual(size.height, 44)
+        }
         app.buttons["Next photo"].tap()
         XCTAssertTrue(app.navigationBars["DSCF0002.RAF"].waitForExistence(timeout: 5))
         app.buttons["Previous photo"].tap()
