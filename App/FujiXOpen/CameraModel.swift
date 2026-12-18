@@ -186,7 +186,9 @@ final class CameraModel {
     var transferSummary: String?
     var disconnectNotice: String?
     private(set) var loadingThumbnail = false
+    private(set) var loadingGallery = false
     private(set) var galleryRevision = 0
+    private(set) var thumbnailRevision = 0
     private(set) var loadingObjectsCount: Int?
     @ObservationIgnored var onPhotoImported: (@MainActor (UInt64, Data?) -> Void)?
     @ObservationIgnored var onPhotoMetadata: (@MainActor (CameraShotMetadata) -> Void)?
@@ -492,36 +494,99 @@ final class CameraModel {
         if xAppRemoteModeActive {
             await switchToGalleryModeIfNeeded()
         }
-        guard !busy, !authorizing, let session else { return }
-        busy = true; error = nil
+        guard !loadingGallery, !busy, !authorizing, let initialSession = session else { return }
+        let generation = connectionGeneration
+        loadingGallery = true
+        error = nil
         loadingObjectsCount = nil
         defer {
+            loadingGallery = false
             loadingObjectsCount = nil
-            finishOperation()
         }
+        let handles: [UInt32]
+        busy = true
         do {
-            let handles = try await session.getObjectHandles(storageID: .max)
-            loadingObjectsCount = handles.count
-            galleryRevision += 1
-            previews.removeAllObjects()
-            thumbnails.removeAllObjects()
-            missingThumbnails.removeAll()
-            objects = []
-            var values: [CameraObject] = []
-            values.reserveCapacity(handles.count)
-            for (index, id) in handles.enumerated() {
-                try Task.checkCancellation()
-                values.append(CameraObject(id: id, info: try await session.getObjectInfo(id)))
-                let loaded = index + 1
-                if loaded == 5 || (loaded > 5 && loaded % 10 == 0) || loaded == handles.count {
-                    objects = values
+            handles = try await initialSession.getObjectHandles(storageID: .max)
+            finishOperation()
+        } catch {
+            finishOperation()
+            await handleCameraError(error)
+            return
+        }
+        guard generation == connectionGeneration, !xAppRemoteModeActive else { return }
+        loadingObjectsCount = handles.count
+        galleryRevision += 1
+        let revision = galleryRevision
+        previews.removeAllObjects()
+        thumbnails.removeAllObjects()
+        missingThumbnails.removeAll()
+        thumbnailRevision += 1
+        objects = []
+        selected.formIntersection(handles)
+        if handles.isEmpty {
+            return
+        }
+        var values: [CameraObject] = []
+        values.reserveCapacity(handles.count)
+        var cursor = 0
+        var isFirstBatch = true
+        do {
+            while cursor < handles.count {
+                let batchSize = isFirstBatch ? 8 : 12
+                isFirstBatch = false
+                let end = min(cursor + batchSize, handles.count)
+                var batchObjects: [CameraObject] = []
+                batchObjects.reserveCapacity(end - cursor)
+                for index in cursor..<end {
+                    guard let activeSession = try await waitForGallerySlot(generation: generation, revision: revision) else {
+                        return
+                    }
+                    busy = true
+                    let info: ObjectInfo
+                    do {
+                        info = try await activeSession.getObjectInfo(handles[index])
+                        finishOperation()
+                    } catch {
+                        finishOperation()
+                        throw error
+                    }
+                    let object = CameraObject(id: handles[index], info: info)
+                    values.append(object)
+                    batchObjects.append(object)
+                }
+                guard generation == connectionGeneration, revision == galleryRevision else { return }
+                objects = values
+                cursor = end
+                for object in batchObjects {
+                    guard (try await waitForGallerySlot(generation: generation, revision: revision)) != nil else {
+                        return
+                    }
+                    if cachedThumbnail(for: object) != nil || missingThumbnails.contains(object.id) || thumbnailUnsupported {
+                        continue
+                    }
+                    _ = await thumbnail(for: object)
                 }
             }
-            if handles.isEmpty {
-                objects = []
+        } catch is CancellationError {
+        } catch {
+            await handleCameraError(error)
+        }
+    }
+
+    private func waitForGallerySlot(generation: Int, revision: Int) async throws -> (any CameraConnection)? {
+        while busy || authorizing || isBackgrounded || readingPreview || previewRequest != nil {
+            try Task.checkCancellation()
+            if generation != connectionGeneration || revision != galleryRevision || xAppRemoteModeActive || session == nil {
+                return nil
             }
-            selected.formIntersection(values.map(\.id))
-        } catch { await handleCameraError(error) }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        try Task.checkCancellation()
+        guard generation == connectionGeneration,
+              revision == galleryRevision,
+              !xAppRemoteModeActive,
+              let session else { return nil }
+        return session
     }
 
     func cachedPreview(for object: CameraObject) -> UIImage? {
@@ -560,6 +625,7 @@ final class CameraModel {
                 let data = try await session.getThumbnail(object.id)
                 if let image = Self.decodeImage(CGImageSourceCreateWithData(data as CFData, nil), maxPixels: 240) {
                     thumbnails.setObject(image, forKey: key)
+                    thumbnailRevision += 1
                     return image
                 }
                 missingThumbnails.insert(object.id)
@@ -638,11 +704,13 @@ final class CameraModel {
                 guard request.wanted, revision == galleryRevision else { throw CancellationError() }
                 if purpose == .prefetch, let image {
                     thumbnails.setObject(image, forKey: key)
+                    thumbnailRevision += 1
                 } else if purpose == .display, let image, let cg = image.cgImage {
                     if cachedThumbnail(for: object) == nil,
                        let small = await image.byPreparingThumbnail(ofSize: CGSize(width: 240, height: 240)) {
                         guard request.wanted, revision == galleryRevision else { throw CancellationError() }
                         thumbnails.setObject(small, forKey: key)
+                        thumbnailRevision += 1
                     }
                     previews.setObject(image, forKey: key, cost: cg.bytesPerRow * cg.height)
                 }
@@ -803,6 +871,12 @@ final class CameraModel {
     }
 
     func disconnect() async {
+        if loadingGallery {
+            previewRequest?.wanted = false
+            while busy {
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+        }
         guard !busy else { return }
         busy = true; error = nil; disconnectNotice = nil
         defer { finishOperation() }
@@ -815,6 +889,18 @@ final class CameraModel {
         if wasRemote {
             disconnectNotice = "Disconnected and left camera Wi-Fi. Press DISP/BACK on your camera if its screen is still waiting."
         }
+    }
+
+    func returnCameraToShooting() async {
+        guard !busy else { return }
+        if session != nil {
+            await disconnect()
+            return
+        }
+        busy = true; error = nil; disconnectNotice = nil
+        defer { finishOperation() }
+        await pairing.sendReturnToShootingOverBLE(allowReconnect: true)
+        disconnectNotice = "Sent stop signal and left camera Wi-Fi. Press DISP/BACK on your camera if its screen is still waiting."
     }
 
     private static func transportFailure(_ error: Error) -> String {

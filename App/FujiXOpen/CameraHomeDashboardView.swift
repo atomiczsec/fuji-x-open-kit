@@ -222,6 +222,19 @@ struct CameraHomeDashboardView: View {
                 .disabled(model.busy)
             }
 
+            if savedCamera != nil {
+                Button {
+                    Task { await model.returnCameraToShooting() }
+                } label: {
+                    Label("Return Camera to Shooting", systemImage: "camera.viewfinder")
+                        .font(.subheadline.weight(.medium))
+                        .frame(maxWidth: .infinity, minHeight: 36)
+                }
+                .buttonStyle(.bordered)
+                .tint(.orange)
+                .disabled(model.busy || model.pairing.isWorking)
+            }
+
             if model.busy {
                 ProgressView("Connecting…")
                     .padding(.top, 4)

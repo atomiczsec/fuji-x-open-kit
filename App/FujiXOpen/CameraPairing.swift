@@ -402,12 +402,39 @@ final class CameraPairing {
         }
     }
 
-    func sendReturnToShootingOverBLE() async {
+    func sendReturnToShootingOverBLE(allowReconnect: Bool = false) async {
         if let peripheral {
             let driver = FujiBLEDriver(peripheral: peripheral, trace: trace.reporter("BLE"))
             await withTaskGroup(of: Void.self) { group in
                 group.addTask { try? await driver.stopWiFi() }
                 group.addTask { try? await Task.sleep(for: .seconds(2)) }
+                _ = await group.next()
+                group.cancelAll()
+            }
+            releaseBluetooth()
+            await disconnectCameraWiFi()
+            return
+        }
+        if allowReconnect, !isWorking, let savedCamera {
+            progress = .diagnosing
+            defer {
+                progress = nil
+                releaseBluetooth()
+            }
+            let traceReporter = trace.reporter("BLE")
+            await withTaskGroup(of: Void.self) { group in
+                group.addTask { @MainActor in
+                    do {
+                        let (camera, peripheral) = try await self.bluetooth.reconnect(savedCamera)
+                        await self.trackBluetooth(peripheral, kind: camera.kind)
+                        let driver = FujiBLEDriver(peripheral: peripheral, trace: traceReporter)
+                        try await driver.pair(kind: camera.kind, clientName: "Fuji X Open")
+                        try? await driver.stopWiFi()
+                    } catch {
+                        self.trace.record("BLE return-to-shooting skipped: \(String(describing: error))")
+                    }
+                }
+                group.addTask { try? await Task.sleep(for: .seconds(4)) }
                 _ = await group.next()
                 group.cancelAll()
             }

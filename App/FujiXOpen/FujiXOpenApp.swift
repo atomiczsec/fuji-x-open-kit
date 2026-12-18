@@ -293,22 +293,24 @@ struct ContentView: View {
                 ForEach(model.visibleObjects) { object in
                     photoRow(object).cameraCard()
                 }
-                if model.objects.isEmpty && !model.busy && model.error == nil {
+                if model.objects.isEmpty && !model.loadingGallery && !model.busy && model.error == nil {
                     emptyGallery("No photos on this camera.")
                 } else if !model.objects.isEmpty && model.visibleObjects.isEmpty {
                     emptyGallery("No \(model.filter.rawValue) photos.")
                 }
                 if model.authorizing {
                     ProgressView("Preparing to save…")
-                } else if model.busy && !model.loadingThumbnail {
-                    if !model.fileProgress.isEmpty && model.transferSummary == nil {
-                        ProgressView("Saving photos…", value: model.overallProgress)
-                    } else if let total = model.loadingObjectsCount, total > 0 {
+                } else if !model.fileProgress.isEmpty && model.transferSummary == nil && model.busy {
+                    ProgressView("Saving photos…", value: model.overallProgress)
+                } else if model.loadingGallery {
+                    if let total = model.loadingObjectsCount, total > 0 {
                         ProgressView("Loading photos (\(model.objects.count) of \(total))…", value: Double(model.objects.count), total: Double(total))
                             .monospacedDigit()
                     } else {
-                        ProgressView(model.objects.isEmpty ? "Loading photos…" : "Working…")
+                        ProgressView("Loading photos…")
                     }
+                } else if model.busy && !model.loadingThumbnail {
+                    ProgressView(model.objects.isEmpty ? "Loading photos…" : "Working…")
                 }
                 if let summary = model.transferSummary {
                     Label(summary, systemImage: model.error == nil ? "checkmark.circle.fill" : "exclamationmark.circle")
@@ -335,7 +337,7 @@ struct ContentView: View {
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button("Refresh", systemImage: "arrow.clockwise") { Task { await model.loadObjects() } }
-                    .disabled(model.busy || model.authorizing)
+                    .disabled(model.loadingGallery || model.busy || model.authorizing)
                 Menu {
                     Button("Camera details", systemImage: "camera") { showCameraDetails = true }
                     if diagnosticsEnabled {
@@ -343,7 +345,7 @@ struct ContentView: View {
                     }
                     Button("Disconnect", systemImage: "wifi.slash", role: .destructive) {
                         Task { await model.disconnect() }
-                    }.disabled(model.busy)
+                    }.disabled(model.busy && !model.loadingGallery)
                 } label: {
                     Label("Camera options", systemImage: "ellipsis")
                 }
@@ -377,7 +379,7 @@ struct ContentView: View {
                 }
                 .buttonStyle(.borderless)
                 .accessibilityLabel(selected ? "Deselect \(object.info.filename)" : "Select \(object.info.filename)")
-                .disabled((model.busy && !model.loadingThumbnail && !model.readingPreview) || model.authorizing)
+                .disabled((model.busy && !model.loadingThumbnail && !model.readingPreview && !model.loadingGallery) || model.authorizing)
             }
             Button {
                 previewOpenedAt = .now
