@@ -144,6 +144,7 @@ public enum FujiBLEError: Error, Equatable, Sendable {
     case missingCharacteristic(GATTCharacteristic)
     case badLength(expected: Int, actual: Int)
     case emptySSID
+    case backupTransferFailed(String)
 }
 
 public struct GATTNotification: Sendable {
@@ -175,6 +176,22 @@ public struct BLECameraInfo: Equatable, Sendable {
     public let name: String?
     public let serial: String?
     public let firmware: String?
+    public let lensName: String?
+    public let lensFirmware: String?
+
+    public init(
+        name: String?,
+        serial: String?,
+        firmware: String?,
+        lensName: String? = nil,
+        lensFirmware: String? = nil
+    ) {
+        self.name = name
+        self.serial = serial
+        self.firmware = firmware
+        self.lensName = lensName
+        self.lensFirmware = lensFirmware
+    }
 }
 
 public struct WiFiCredentials: Equatable, Sendable {
@@ -230,7 +247,113 @@ public struct FujiBLEDriver: Sendable {
         let name = try await optionalString(FujiBLE.Information.name)
         let serial = try await optionalString(FujiBLE.Information.serial)
         let firmware = try await optionalString(FujiBLE.Information.firmware)
-        return BLECameraInfo(name: name, serial: serial, firmware: firmware)
+        let lensName = try await optionalString(FujiBLE.Lens.name)
+        let lensFirmware = try await optionalString(FujiBLE.Lens.firmware)
+        return BLECameraInfo(
+            name: name,
+            serial: serial,
+            firmware: firmware,
+            lensName: lensName,
+            lensFirmware: lensFirmware
+        )
+    }
+
+    public func supportsNativeBackup() async throws -> Bool {
+        let inventory = try await discover()
+        let hasControl = inventory[FujiBLE.Control.service]?.contains(FujiBLE.Control.readBackup.uuid) == true
+            && inventory[FujiBLE.Control.service]?.contains(FujiBLE.Control.uploadBackup.uuid) == true
+        let hasFiles = inventory[FujiBLE.Files.service]?.contains(FujiBLE.Files.chunk.uuid) == true
+        return hasControl && hasFiles
+    }
+
+    public func readBackupData(
+        timeout: Duration = .seconds(15),
+        progress: @escaping @Sendable (Double) -> Void = { _ in }
+    ) async throws -> Data {
+        let inventory = try await discover()
+        try require(FujiBLE.Control.readBackup, in: inventory)
+        try require(FujiBLE.Files.info, in: inventory)
+        try require(FujiBLE.Files.chunk, in: inventory)
+        let notifications = await peripheral.notifications()
+        try? await peripheral.setNotify(true, for: FujiBLE.Files.chunk)
+        try? await peripheral.setNotify(true, for: FujiBLE.Files.info)
+        trace("Requesting BLE settings backup")
+        try await write([0x01, 0x00], to: FujiBLE.Control.readBackup)
+        let infoBytes = try await peripheral.read(FujiBLE.Files.info)
+        let expectedSize = infoBytes.count >= 4 ? Int(try Data(infoBytes).integer(at: 0, as: UInt32.self)) : 0
+        var buffer = Data()
+        if expectedSize > 0 { buffer.reserveCapacity(expectedSize) }
+        let collected = try await withThrowingTaskGroup(of: Data?.self) { group in
+            group.addTask {
+                var result = Data()
+                for await notification in notifications {
+                    try Task.checkCancellation()
+                    if notification.characteristic == FujiBLE.Files.chunk {
+                        if notification.value.isEmpty { break }
+                        result.append(contentsOf: notification.value)
+                        if expectedSize > 0 {
+                            progress(min(1.0, Double(result.count) / Double(expectedSize)))
+                            if result.count >= expectedSize { break }
+                        }
+                    }
+                }
+                return result
+            }
+            group.addTask {
+                try await sleep(max(.zero, timeout))
+                return nil
+            }
+            defer { group.cancelAll() }
+            return try await group.next() ?? nil
+        }
+        try? await peripheral.setNotify(false, for: FujiBLE.Files.chunk)
+        try? await peripheral.setNotify(false, for: FujiBLE.Files.info)
+        guard let collected, !collected.isEmpty else {
+            throw FujiBLEError.backupTransferFailed("No backup payload received over BLE")
+        }
+        buffer = collected
+        progress(1.0)
+        trace("BLE backup read complete (\(buffer.count) bytes)")
+        return buffer
+    }
+
+    public func uploadBackupData(
+        _ payload: Data,
+        chunkSize defaultChunkSize: Int = 180,
+        progress: @escaping @Sendable (Double) -> Void = { _ in }
+    ) async throws {
+        guard !payload.isEmpty else {
+            throw FujiBLEError.backupTransferFailed("Backup payload is empty")
+        }
+        let inventory = try await discover()
+        try require(FujiBLE.Control.uploadBackup, in: inventory)
+        try require(FujiBLE.Files.info, in: inventory)
+        try require(FujiBLE.Files.chunk, in: inventory)
+        var sizeData = Data()
+        sizeData.appendLE(UInt32(payload.count))
+        try await write(Array(sizeData), to: FujiBLE.Files.info)
+        let negotiatedChunk: Int
+        if inventory[FujiBLE.Files.service]?.contains(FujiBLE.Files.chunkSize.uuid) == true,
+           let rawChunk = try? await peripheral.read(FujiBLE.Files.chunkSize),
+           rawChunk.count >= 2,
+           let value = try? Data(rawChunk).integer(at: 0, as: UInt16.self),
+           value >= 20 {
+            negotiatedChunk = Int(value)
+        } else {
+            negotiatedChunk = max(20, defaultChunkSize)
+        }
+        trace("Uploading BLE settings backup (\(payload.count) bytes, chunk=\(negotiatedChunk))")
+        try await write([0x01, 0x00], to: FujiBLE.Control.uploadBackup)
+        var offset = 0
+        while offset < payload.count {
+            try Task.checkCancellation()
+            let end = min(payload.count, offset + negotiatedChunk)
+            let slice = Array(payload[offset..<end])
+            try await write(slice, to: FujiBLE.Files.chunk)
+            offset = end
+            progress(Double(offset) / Double(payload.count))
+        }
+        trace("BLE backup upload complete")
     }
 
     public func handoff(function: FujiBLE.LaunchFunction = .remoteShooting, timeout: Duration = .seconds(10)) async throws -> WiFiCredentials {

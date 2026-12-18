@@ -23,7 +23,15 @@ protocol PartialPreviewReading: Sendable {
     func readPreview(_ handle: UInt32, consume: @escaping @Sendable (Data) async -> Bool) async throws
 }
 
-extension CameraSession: CameraConnection, PartialPreviewReading {}
+protocol CameraPropertyControlling: Sendable {
+    func batchPropertyDescriptions(_ codes: [UInt16]) async throws -> [UInt16: DevicePropertyDescription]
+    func getPropertyDescription(_ code: UInt16) async throws -> DevicePropertyDescription
+    func getPropertyValue(_ code: UInt16, dataType: PTPDataType) async throws -> PTPPropertyValue
+    func setPropertyValue(_ code: UInt16, value: PTPPropertyValue) async throws
+    func pollEvents() async throws -> [CameraEvent]
+}
+
+extension CameraSession: CameraConnection, PartialPreviewReading, CameraPropertyControlling {}
 
 enum PreviewPurpose {
     case display, prefetch, detail
@@ -313,6 +321,53 @@ final class CameraModel {
             self.error = "Couldn’t open the gallery yet. Stay on the camera’s Wi-Fi and try again."
         } catch {
             self.error = "Couldn’t open the gallery: \(String(describing: error)). Stay on the camera’s Wi-Fi and try again."
+        }
+    }
+
+    func openRemoteSettingsOnExistingWiFi() async {
+        guard !busy, session == nil else { return }
+        busy = true; error = nil
+        initializationMode = .remoteShooting
+        defer { finishOperation() }
+        do {
+            for attempt in 0..<5 {
+                if try await openConnection(
+                    to: DiscoveredCamera(host: "192.168.0.1", port: FujiWire.commandPort),
+                    waitForRoute: true
+                ) {
+                    return
+                }
+                guard attempt < 4 else { break }
+                try await Task.sleep(for: .seconds(1))
+            }
+            self.error = "Couldn’t connect for remote settings yet. Stay on the camera’s Wi-Fi and try again."
+        } catch {
+            self.error = "Couldn’t open remote settings: \(String(describing: error))."
+        }
+    }
+
+    func performPropertyOperation<T>(
+        _ body: (any CameraPropertyControlling) async throws -> T
+    ) async throws -> T {
+        while busy || authorizing {
+            try Task.checkCancellation()
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        guard let controller = session as? any CameraPropertyControlling else {
+            throw PTPError.response(ResponseCode.operationNotSupported.rawValue)
+        }
+        busy = true
+        defer { finishOperation() }
+        do {
+            return try await body(controller)
+        } catch {
+            if let ptp = error as? PTPError {
+                if case .response = ptp {
+                } else {
+                    await connectionLost(ptp)
+                }
+            }
+            throw error
         }
     }
 

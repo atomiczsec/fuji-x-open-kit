@@ -8,9 +8,278 @@ public struct FujiCameraSimulator: Sendable {
         public func setObject(_ data: Data?, for handle: UInt32) { objects[handle] = data }
     }
 
+    public actor PropertyStore {
+        public private(set) var descriptions: [UInt16: DevicePropertyDescription]
+        public private(set) var lockedProperties: Set<UInt16>
+        private var queuedEvents: [CameraEvent] = []
+
+        public init(
+            descriptions: [UInt16: DevicePropertyDescription] = PropertyStore.defaultDescriptions(),
+            lockedProperties: Set<UInt16> = []
+        ) {
+            self.descriptions = descriptions
+            self.lockedProperties = lockedProperties
+        }
+
+        public func supportedCodes() -> [UInt16] {
+            descriptions.keys.sorted()
+        }
+
+        public func description(for code: UInt16) -> DevicePropertyDescription? {
+            guard let desc = descriptions[code] else { return nil }
+            if lockedProperties.contains(code) {
+                return DevicePropertyDescription(
+                    code: desc.code,
+                    dataType: desc.dataType,
+                    isWritable: false,
+                    factoryDefault: desc.factoryDefault,
+                    currentValue: desc.currentValue,
+                    form: desc.form
+                )
+            }
+            return desc
+        }
+
+        public func setLocked(_ locked: Bool, for code: UInt16) {
+            if locked {
+                lockedProperties.insert(code)
+            } else {
+                lockedProperties.remove(code)
+            }
+        }
+
+        public func setValue(_ data: Data, for code: UInt16) -> UInt16 {
+            guard let desc = descriptions[code] else {
+                return ResponseCode.devicePropNotSupported.rawValue
+            }
+            guard desc.isWritable && !lockedProperties.contains(code) else {
+                return ResponseCode.accessDenied.rawValue
+            }
+            guard let value = try? PTPPropertyValue.decode(data: data, dataType: desc.dataType) else {
+                return ResponseCode.invalidDevicePropFormat.rawValue
+            }
+            guard desc.accepts(value) else {
+                return ResponseCode.invalidDevicePropValue.rawValue
+            }
+            descriptions[code] = desc.updatingValue(value)
+            if let numeric = value.uint32Value {
+                queuedEvents.append(CameraEvent(propertyCode: code, value: numeric))
+            }
+            return ResponseCode.ok.rawValue
+        }
+
+        public func resetValue(for code: UInt16) -> UInt16 {
+            guard let desc = descriptions[code] else {
+                return ResponseCode.devicePropNotSupported.rawValue
+            }
+            guard desc.isWritable && !lockedProperties.contains(code) else {
+                return ResponseCode.accessDenied.rawValue
+            }
+            descriptions[code] = desc.updatingValue(desc.factoryDefault)
+            if let numeric = desc.factoryDefault.uint32Value {
+                queuedEvents.append(CameraEvent(propertyCode: code, value: numeric))
+            }
+            return ResponseCode.ok.rawValue
+        }
+
+        public func drainEvents() -> [CameraEvent] {
+            let events = queuedEvents
+            queuedEvents.removeAll()
+            return events
+        }
+
+        public static func defaultDescriptions() -> [UInt16: DevicePropertyDescription] {
+            let isoValues: [PTPPropertyValue] = [
+                125, 160, 200, 250, 320, 400, 500, 640, 800, 1000, 1250, 1600,
+                2000, 2500, 3200, 4000, 5000, 6400, 12800, 0xFFFF
+            ].map { .uint16(UInt16($0)) }
+            let autoISOBaseValues: [PTPPropertyValue] = [
+                125, 160, 200, 400, 800
+            ].map { .uint16(UInt16($0)) }
+            let autoISOMaxValues: [PTPPropertyValue] = [
+                400, 800, 1600, 3200, 6400, 12800
+            ].map { .uint16(UInt16($0)) }
+            let minShutterValues: [PTPPropertyValue] = [
+                0, 2500, 1250, 667, 333, 167, 80, 40, 20, 10
+            ].map { .uint32(UInt32($0)) }
+            let shutterValues: [PTPPropertyValue] = [
+                40000, 20000, 10000, 5000, 2500, 1250, 667, 333, 167, 80, 40, 20, 10, 5, 2
+            ].map { .uint32(UInt32($0)) }
+            let apertureValues: [PTPPropertyValue] = [
+                140, 200, 280, 400, 560, 800, 1100, 1600
+            ].map { .uint16(UInt16($0)) }
+            let wbValues: [PTPPropertyValue] = [
+                WhiteBalancePreset.auto, .daylight, .shade, .fluorescent1, .tungsten, .kelvin, .custom1
+            ].map { .uint16($0.rawValue) }
+            let filmValues: [PTPPropertyValue] = FilmSimulationPreset.allCases.map { .uint16($0.rawValue) }
+
+            let items: [DevicePropertyDescription] = [
+                DevicePropertyDescription(
+                    code: PTPPropertyCode.exposureIndex.rawValue,
+                    dataType: .uint16,
+                    isWritable: true,
+                    factoryDefault: .uint16(200),
+                    currentValue: .uint16(400),
+                    form: .enumeration(isoValues)
+                ),
+                DevicePropertyDescription(
+                    code: PTPPropertyCode.exposureTime.rawValue,
+                    dataType: .uint32,
+                    isWritable: true,
+                    factoryDefault: .uint32(80),
+                    currentValue: .uint32(80),
+                    form: .enumeration(shutterValues)
+                ),
+                DevicePropertyDescription(
+                    code: PTPPropertyCode.fNumber.rawValue,
+                    dataType: .uint16,
+                    isWritable: true,
+                    factoryDefault: .uint16(280),
+                    currentValue: .uint16(280),
+                    form: .enumeration(apertureValues)
+                ),
+                DevicePropertyDescription(
+                    code: PTPPropertyCode.exposureBiasCompensation.rawValue,
+                    dataType: .int16,
+                    isWritable: true,
+                    factoryDefault: .int16(0),
+                    currentValue: .int16(0),
+                    form: .range(minimum: .int16(-2997), maximum: .int16(2997), step: .int16(333))
+                ),
+                DevicePropertyDescription(
+                    code: PTPPropertyCode.whiteBalance.rawValue,
+                    dataType: .uint16,
+                    isWritable: true,
+                    factoryDefault: .uint16(WhiteBalancePreset.auto.rawValue),
+                    currentValue: .uint16(WhiteBalancePreset.auto.rawValue),
+                    form: .enumeration(wbValues)
+                ),
+                DevicePropertyDescription(
+                    code: PTPPropertyCode.exposureProgramMode.rawValue,
+                    dataType: .uint16,
+                    isWritable: false,
+                    factoryDefault: .uint16(3),
+                    currentValue: .uint16(3),
+                    form: .enumeration([.uint16(1), .uint16(2), .uint16(3), .uint16(4)])
+                ),
+                DevicePropertyDescription(
+                    code: PTPPropertyCode.exposureMeteringMode.rawValue,
+                    dataType: .uint16,
+                    isWritable: true,
+                    factoryDefault: .uint16(3),
+                    currentValue: .uint16(3),
+                    form: .enumeration([.uint16(1), .uint16(2), .uint16(3), .uint16(4)])
+                ),
+                DevicePropertyDescription(
+                    code: PTPPropertyCode.focusMode.rawValue,
+                    dataType: .uint16,
+                    isWritable: true,
+                    factoryDefault: .uint16(2),
+                    currentValue: .uint16(2),
+                    form: .enumeration([.uint16(1), .uint16(2), .uint16(3)])
+                ),
+                DevicePropertyDescription(
+                    code: FujiPropertyCode.filmSimulation.rawValue,
+                    dataType: .uint16,
+                    isWritable: true,
+                    factoryDefault: .uint16(FilmSimulationPreset.provia.rawValue),
+                    currentValue: .uint16(FilmSimulationPreset.classicChrome.rawValue),
+                    form: .enumeration(filmValues)
+                ),
+                DevicePropertyDescription(
+                    code: FujiPropertyCode.autoISOSlot.rawValue,
+                    dataType: .uint16,
+                    isWritable: true,
+                    factoryDefault: .uint16(1),
+                    currentValue: .uint16(1),
+                    form: .enumeration([.uint16(0), .uint16(1), .uint16(2), .uint16(3)])
+                ),
+                DevicePropertyDescription(
+                    code: FujiPropertyCode.autoISO1Base.rawValue,
+                    dataType: .uint16,
+                    isWritable: true,
+                    factoryDefault: .uint16(125),
+                    currentValue: .uint16(125),
+                    form: .enumeration(autoISOBaseValues)
+                ),
+                DevicePropertyDescription(
+                    code: FujiPropertyCode.autoISO1Max.rawValue,
+                    dataType: .uint16,
+                    isWritable: true,
+                    factoryDefault: .uint16(1600),
+                    currentValue: .uint16(1600),
+                    form: .enumeration(autoISOMaxValues)
+                ),
+                DevicePropertyDescription(
+                    code: FujiPropertyCode.autoISO1MinShutter.rawValue,
+                    dataType: .uint32,
+                    isWritable: true,
+                    factoryDefault: .uint32(80),
+                    currentValue: .uint32(80),
+                    form: .enumeration(minShutterValues)
+                ),
+                DevicePropertyDescription(
+                    code: FujiPropertyCode.autoISO2Base.rawValue,
+                    dataType: .uint16,
+                    isWritable: true,
+                    factoryDefault: .uint16(200),
+                    currentValue: .uint16(200),
+                    form: .enumeration(autoISOBaseValues)
+                ),
+                DevicePropertyDescription(
+                    code: FujiPropertyCode.autoISO2Max.rawValue,
+                    dataType: .uint16,
+                    isWritable: true,
+                    factoryDefault: .uint16(3200),
+                    currentValue: .uint16(3200),
+                    form: .enumeration(autoISOMaxValues)
+                ),
+                DevicePropertyDescription(
+                    code: FujiPropertyCode.autoISO2MinShutter.rawValue,
+                    dataType: .uint32,
+                    isWritable: true,
+                    factoryDefault: .uint32(167),
+                    currentValue: .uint32(167),
+                    form: .enumeration(minShutterValues)
+                ),
+                DevicePropertyDescription(
+                    code: FujiPropertyCode.autoISO3Base.rawValue,
+                    dataType: .uint16,
+                    isWritable: true,
+                    factoryDefault: .uint16(200),
+                    currentValue: .uint16(200),
+                    form: .enumeration(autoISOBaseValues)
+                ),
+                DevicePropertyDescription(
+                    code: FujiPropertyCode.autoISO3Max.rawValue,
+                    dataType: .uint16,
+                    isWritable: true,
+                    factoryDefault: .uint16(6400),
+                    currentValue: .uint16(6400),
+                    form: .enumeration(autoISOMaxValues)
+                ),
+                DevicePropertyDescription(
+                    code: FujiPropertyCode.autoISO3MinShutter.rawValue,
+                    dataType: .uint32,
+                    isWritable: true,
+                    factoryDefault: .uint32(20),
+                    currentValue: .uint32(20),
+                    form: .enumeration(minShutterValues)
+                )
+            ]
+
+            return Dictionary(uniqueKeysWithValues: items.map { ($0.code, $0) })
+        }
+    }
+
     public struct Configuration: Sendable {
         public var objects = FujiCameraSimulator.objects
         public var gallery: Gallery?
+        public var properties: PropertyStore?
+        public var lockedProperties: Set<UInt16> = []
+        public var modelName = "X-SIM"
+        public var firmwareVersion = "1.0"
+        public var serialNumber = "SIM0001"
         public var filenames: [UInt32: String] = [:]
         public var thumbnails: [UInt32: Data] = [:]
         public var initializationFailure: UInt32?
@@ -85,6 +354,7 @@ public struct FujiCameraSimulator: Sendable {
             Packet(
                 .initCommandAck, payload: FujiWire.initialization(name: "Fuji Simulator").payload
             ).encoded())
+        let propertyStore = configuration.properties ?? PropertyStore(lockedProperties: configuration.lockedProperties)
         var opened = false
         let initialObjects = await configuration.gallery?.objects ?? configuration.objects
         var initialization = configuration.xApp ? xAppInitialization(objects: initialObjects) : []
@@ -136,7 +406,13 @@ public struct FujiCameraSimulator: Sendable {
                 case .closeSession:
                     opened = false
                 case .getDeviceInfo:
-                    payload = configuration.deviceInfoPayload ?? Self.deviceInfo()
+                    let supportedProps = await propertyStore.supportedCodes()
+                    payload = configuration.deviceInfoPayload ?? Self.deviceInfo(
+                        model: configuration.modelName,
+                        version: configuration.firmwareVersion,
+                        serial: configuration.serialNumber,
+                        supportedProperties: [PTPPropertyCode.batteryLevel.rawValue] + supportedProps
+                    )
                 case .getStorageIDs:
                     payload = Self.array([0x10001])
                 case .getStorageInfo:
@@ -176,15 +452,28 @@ public struct FujiCameraSimulator: Sendable {
                     else { throw PTPError.malformed("Invalid XApp download sequence") }
                     payload = Data(object.dropFirst(downloadOffset).prefix(count))
                     downloadOffset += count
+                case .getDevicePropDesc:
+                    let code = UInt16(truncatingIfNeeded: parameter)
+                    if let desc = await propertyStore.description(for: code) {
+                        payload = desc.encoded()
+                    } else {
+                        response = ResponseCode.devicePropNotSupported.rawValue
+                    }
                 case .getDevicePropValue:
+                    let code = UInt16(truncatingIfNeeded: parameter)
                     switch parameter {
                     case UInt32(PTPPropertyCode.batteryLevel.rawValue):
                         payload = configuration.batteryPayload
                     case UInt32(FujiPropertyCode.eventsList.rawValue):
+                        let pending = await propertyStore.drainEvents()
                         var data = Data()
-                        data.appendLE(UInt16(1))
+                        data.appendLE(UInt16(1 + pending.count))
                         data.appendLE(FujiPropertyCode.cameraState.rawValue)
                         data.appendLE(FujiCameraState.fullAccess.rawValue)
+                        for event in pending {
+                            data.appendLE(event.propertyCode)
+                            data.appendLE(event.value)
+                        }
                         payload = data
                     case UInt32(FujiPropertyCode.imageGetVersion.rawValue),
                         UInt32(FujiPropertyCode.getObjectVersion.rawValue),
@@ -193,21 +482,36 @@ public struct FujiCameraSimulator: Sendable {
                         data.appendLE(UInt32(1))
                         payload = data
                     default:
-                        response = ResponseCode.devicePropNotSupported.rawValue
+                        if let desc = await propertyStore.description(for: code) {
+                            payload = desc.currentValue.encoded()
+                        } else {
+                            response = ResponseCode.devicePropNotSupported.rawValue
+                        }
                     }
                 case .setDevicePropValue:
+                    let code = UInt16(truncatingIfNeeded: parameter)
                     if modernXApp {
-                        guard parameter == UInt32(FujiPropertyCode.compressSmall.rawValue),
-                            outgoing == Self.integer16(2) else {
+                        if parameter == UInt32(FujiPropertyCode.compressSmall.rawValue) {
+                            guard outgoing == Self.integer16(2) else {
+                                throw PTPError.malformed("Unexpected XApp property write")
+                            }
+                            if downloadHandle != nil {
+                                downloadHandle = nil
+                                downloadPrepared = false
+                            } else {
+                                downloadPrepared = true
+                            }
+                        } else if let outgoing, await propertyStore.description(for: code) != nil {
+                            response = await propertyStore.setValue(outgoing, for: code)
+                        } else {
                             throw PTPError.malformed("Unexpected XApp property write")
                         }
-                        if downloadHandle != nil {
-                            downloadHandle = nil
-                            downloadPrepared = false
-                        } else {
-                            downloadPrepared = true
-                        }
+                    } else if let outgoing, await propertyStore.description(for: code) != nil {
+                        response = await propertyStore.setValue(outgoing, for: code)
                     }
+                case .resetDevicePropValue:
+                    let code = UInt16(truncatingIfNeeded: parameter)
+                    response = await propertyStore.resetValue(for: code)
                 case .initiateOpenCapture:
                     break
                 case .getFilterProps, .getImageImportDates, .getPreviewObjectInfo, .getPreviewThumb:
@@ -323,17 +627,49 @@ public struct FujiCameraSimulator: Sendable {
         return data
     }
 
-    private static func deviceInfo() -> Data {
+    private static func array16(_ values: [UInt16]) -> Data {
+        var data = Data()
+        data.appendLE(UInt32(values.count))
+        for value in values {
+            data.appendLE(value)
+        }
+        return data
+    }
+
+    private static func deviceInfo(
+        model: String,
+        version: String,
+        serial: String,
+        supportedProperties: [UInt16]
+    ) -> Data {
         var data = Data()
         data.appendLE(UInt16(100))
         data.appendLE(UInt32(14))
         data.appendLE(UInt16(100))
         data.appendPTPString("FujiKit simulator")
         data.appendLE(UInt16(0))
-        for _ in 0..<5 {
-            data.appendLE(UInt32(0))
-        }
-        for value in ["FUJIFILM", "X-SIM", "1.0", "SIM0001"] {
+        let ops: [UInt16] = [
+            OperationCode.getDeviceInfo.rawValue,
+            OperationCode.openSession.rawValue,
+            OperationCode.closeSession.rawValue,
+            OperationCode.getStorageIDs.rawValue,
+            OperationCode.getStorageInfo.rawValue,
+            OperationCode.getObjectHandles.rawValue,
+            OperationCode.getObjectInfo.rawValue,
+            OperationCode.getObject.rawValue,
+            OperationCode.getThumb.rawValue,
+            OperationCode.getDevicePropDesc.rawValue,
+            OperationCode.getDevicePropValue.rawValue,
+            OperationCode.setDevicePropValue.rawValue,
+            OperationCode.resetDevicePropValue.rawValue,
+            OperationCode.getPartialObject.rawValue
+        ]
+        data.append(array16(ops))
+        data.append(array16([]))
+        data.append(array16(supportedProperties))
+        data.append(array16([]))
+        data.append(array16([]))
+        for value in ["FUJIFILM", model, version, serial] {
             data.appendPTPString(value)
         }
         return data

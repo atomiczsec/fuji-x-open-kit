@@ -40,6 +40,7 @@ struct FujiXOpenApp: App {
 
 struct ContentView: View {
     @Bindable var model: CameraModel
+    @State private var settings = CameraSettingsStore()
     @State private var showPairing = false
     @State private var reconnecting = false
     @State private var showManual = false
@@ -55,7 +56,7 @@ struct ContentView: View {
             } else if model.device == nil {
                 NavigationStack { connectView }
             } else {
-                NavigationStack { photos }
+                connectedTabs
             }
         }
         .tint(.teal)
@@ -84,7 +85,21 @@ struct ContentView: View {
             } else {
                 previewObject = nil
                 showCameraDetails = false
+                settings.resetSessionState()
             }
+        }
+    }
+
+    private var connectedTabs: some View {
+        TabView {
+            NavigationStack { photos }
+                .tabItem { Label("Photos", systemImage: "photo.on.rectangle") }
+            NavigationStack { CameraSettingsView(model: model, settings: settings) }
+                .tabItem { Label("Settings", systemImage: "slider.horizontal.3") }
+            NavigationStack { ExposurePresetsView(model: model, settings: settings) }
+                .tabItem { Label("Presets", systemImage: "sparkles") }
+            NavigationStack { CameraBackupsView(model: model, settings: settings) }
+                .tabItem { Label("Backups", systemImage: "externaldrive.badge.timemachine") }
         }
     }
 
@@ -129,6 +144,9 @@ struct ContentView: View {
                 Menu {
                     Button("Open gallery on camera Wi-Fi", systemImage: "wifi") {
                         Task { await model.openGalleryOnExistingWiFi() }
+                    }
+                    Button("Open remote settings on camera Wi-Fi", systemImage: "slider.horizontal.3") {
+                        Task { await model.openRemoteSettingsOnExistingWiFi() }
                     }
                     Button("Connect manually over Wi-Fi", systemImage: "network") { showManual = true }
                     if model.pairing.savedCamera != nil {

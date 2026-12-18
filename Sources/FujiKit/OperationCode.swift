@@ -10,8 +10,10 @@ public enum OperationCode: UInt16, Sendable {
     case getObjectInfo
     case getObject
     case getThumb
+    case getDevicePropDesc = 0x1014
     case getDevicePropValue = 0x1015
-    case setDevicePropValue
+    case setDevicePropValue = 0x1016
+    case resetDevicePropValue = 0x1017
     case initiateOpenCapture = 0x101c
     case getPartialObject = 0x101b
 
