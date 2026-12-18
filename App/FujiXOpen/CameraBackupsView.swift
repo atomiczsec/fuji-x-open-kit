@@ -9,8 +9,12 @@ struct CameraBackupsView: View {
     @State private var selectedBackup: CameraBackup?
 
     var body: some View {
+        let canCaptureBackup = !model.isGalleryOnlyMode && !settings.descriptions.isEmpty
         CenteredCameraLayout {
             VStack(spacing: 16) {
+                if !canCaptureBackup && !settings.loading {
+                    galleryModeBanner
+                }
                 if let status = settings.statusMessage {
                     Label(status, systemImage: "checkmark.circle.fill")
                         .font(.subheadline)
@@ -25,9 +29,12 @@ struct CameraBackupsView: View {
                     backupName = defaultBackupName()
                     showCreateAlert = true
                 } label: {
-                    Label("Back Up Camera Settings", systemImage: "arrow.down.doc.fill")
+                    Label(
+                        canCaptureBackup ? "Back Up Camera Settings" : "Back Up (Remote Mode Only)",
+                        systemImage: canCaptureBackup ? "arrow.down.doc.fill" : "lock.fill"
+                    )
                 }
-                .disabled(settings.loading || settings.applying)
+                .disabled(!canCaptureBackup || settings.loading || settings.applying)
 
                 if settings.backups.isEmpty {
                     VStack(spacing: 10) {
@@ -68,6 +75,24 @@ struct CameraBackupsView: View {
         .task {
             await settings.loadSettings(from: model)
         }
+    }
+
+    private var galleryModeBanner: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "info.circle.fill")
+                .foregroundStyle(.teal)
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Connected in Gallery Mode")
+                    .font(.subheadline.weight(.semibold))
+                Text("Inspect, rename, and export saved backups here. Connect in Remote Shooting mode to capture or restore camera settings.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.leading)
+            }
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .cameraCard()
     }
 
     private func defaultBackupName() -> String {
@@ -174,12 +199,16 @@ struct CameraBackupDetailView: View {
             }
 
             Section {
+                let canRestore = !model.isGalleryOnlyMode && !settings.descriptions.isEmpty && !backup.properties.isEmpty
                 Button {
                     showRestoreConfirm = true
                 } label: {
-                    Label("Restore to Camera", systemImage: "arrow.up.doc.fill")
+                    Label(
+                        canRestore ? "Restore to Camera" : "Restore (Remote Mode Only)",
+                        systemImage: canRestore ? "arrow.up.doc.fill" : "lock.fill"
+                    )
                 }
-                .disabled(settings.applying || backup.properties.isEmpty)
+                .disabled(!canRestore || settings.applying)
 
                 if let json = settings.exportBackupJSON(backup) {
                     ShareLink(item: json, subject: Text(backup.metadata.name)) {

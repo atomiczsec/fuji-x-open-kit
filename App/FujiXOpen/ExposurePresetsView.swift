@@ -10,8 +10,12 @@ struct ExposurePresetsView: View {
     @State private var captureName = ""
 
     var body: some View {
+        let canApplyToCamera = !model.isGalleryOnlyMode && !settings.descriptions.isEmpty
         CenteredCameraLayout {
             VStack(spacing: 16) {
+                if !canApplyToCamera && !settings.loading {
+                    galleryModeBanner
+                }
                 if let status = settings.statusMessage {
                     Label(status, systemImage: "checkmark.circle.fill")
                         .font(.subheadline)
@@ -38,10 +42,10 @@ struct ExposurePresetsView: View {
                 } label: {
                     Label("Save Current Camera Settings", systemImage: "plus.circle.fill")
                 }
-                .disabled(settings.descriptions.isEmpty || settings.applying)
+                .disabled(!canApplyToCamera || settings.applying)
 
                 ForEach(settings.presets) { preset in
-                    presetCard(preset)
+                    presetCard(preset, canApply: canApplyToCamera)
                 }
             }
         }
@@ -95,7 +99,25 @@ struct ExposurePresetsView: View {
         }
     }
 
-    private func presetCard(_ preset: ExposurePreset) -> some View {
+    private var galleryModeBanner: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "info.circle.fill")
+                .foregroundStyle(.teal)
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Connected in Gallery Mode")
+                    .font(.subheadline.weight(.semibold))
+                Text("Create, edit, and organize presets here. Connect in Remote Shooting mode to push presets to the camera.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.leading)
+            }
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .cameraCard()
+    }
+
+    private func presetCard(_ preset: ExposurePreset, canApply: Bool) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 10) {
                 Image(systemName: preset.environment.symbolName)
@@ -138,13 +160,16 @@ struct ExposurePresetsView: View {
             Button {
                 Task { await settings.applyPreset(preset, on: model) }
             } label: {
-                Label("Apply to Camera", systemImage: "bolt.fill")
+                Label(
+                    canApply ? "Apply to Camera" : "Apply (Remote Mode Only)",
+                    systemImage: canApply ? "bolt.fill" : "lock.fill"
+                )
                     .font(.subheadline.weight(.semibold))
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.regular)
-            .disabled(settings.applying || settings.loading)
+            .disabled(!canApply || settings.applying || settings.loading)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .cameraCard()

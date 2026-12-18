@@ -216,6 +216,7 @@ final class CameraModel {
     @ObservationIgnored private let makeSession: @Sendable (String, UInt16) async throws -> any CameraConnection
     @ObservationIgnored private let importer: any PhotoImporting
     @ObservationIgnored private var initializationMode: CameraSession.InitializationMode = .wirelessCommunication
+    var isGalleryOnlyMode: Bool { initializationMode == .bluetoothXApp }
     @ObservationIgnored lazy var pairing = CameraPairing(bluetooth: CoreCameraBluetooth(), trace: trace,
         connectWhenReachable: { [weak self] in
             guard let self else { throw CancellationError() }

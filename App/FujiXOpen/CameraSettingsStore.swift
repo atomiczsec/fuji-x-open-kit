@@ -43,6 +43,11 @@ final class CameraSettingsStore {
 
     func loadSettings(from model: CameraModel, force: Bool = false) async {
         guard let device = model.device else { return }
+        if model.isGalleryOnlyMode {
+            descriptions = [:]
+            rebuildDerivedState(device: device)
+            return
+        }
         if !force && !descriptions.isEmpty { return }
         loading = true
         error = nil
