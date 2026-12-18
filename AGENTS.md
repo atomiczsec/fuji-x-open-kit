@@ -32,8 +32,9 @@ See [.agents/skills/fujictl/SKILL.md](.agents/skills/fujictl/SKILL.md) for the c
 - **Run local simulator (no hardware required):**
   - `swift run fujictl simulate --objects ~/Pictures/FujiDemo`
 
-## Verified Hardware Quirks (Fujifilm X-T30 III, Firmware 01.00)
+## Verified Hardware Quirks (Fujifilm XApp Cameras)
 - **Camera must be on the live shooting display** for BLE Wi-Fi handoff; menu/playback screens return AP error detail `02 00` (busy).
 - **Hold the BLE link open** (`--hold 180`) while joining the camera Wi-Fi AP so the camera does not tear down the AP prematurely.
-- **XApp Gallery mode (`03 00` / `--xapp`):** `GetDeviceInfo (0x1001)` returns 0 bytes (use `fallbackModel`), `getFilterProps (0x9050)` may transiently return `0x2019` (`deviceBusy` — retried automatically in `CameraSession`), and `GetDevicePropDesc (0x1014)` silently hangs the socket (guarded in `CameraSession.getPropertyDescription`).
+- **XApp Gallery mode (`03 00` / `--xapp`):** `GetDeviceInfo (0x1001)` may return 0 bytes (use `fallbackModel`), `getFilterProps (0x9050)` may transiently return `0x2019` (`deviceBusy` — retried automatically in `CameraSession`), and `GetDevicePropDesc (0x1014)` can silently hang the socket (guarded in `CameraSession.getPropertyDescription`).
 - **BLE Backup characteristics:** `readBackup (F14E7A88)` and `uploadBackup (F1897EB9)` are Write-only; `filesInfo (C922AC69, 44B)`, `filesChunkSize (7F3400FE, 4B)`, and `filesChunk (AC0C799A, 248B)` are Read/Write (not Notify).
+- *Note:* Behavior can vary across Fujifilm X/GFX bodies and firmware versions; always verify new property codes against `fujictl probe-caps`.
