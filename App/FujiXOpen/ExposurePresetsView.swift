@@ -17,9 +17,23 @@ struct ExposurePresetsView: View {
                     galleryModeBanner
                 }
                 if let status = settings.statusMessage {
-                    Label(status, systemImage: "checkmark.circle.fill")
-                        .font(.subheadline)
-                        .foregroundStyle(.green)
+                    VStack(spacing: 10) {
+                        Label(status, systemImage: "checkmark.circle.fill")
+                            .font(.subheadline)
+                            .foregroundStyle(.green)
+                        if model.xAppRemoteModeActive {
+                            Button {
+                                Task { await model.disconnect() }
+                            } label: {
+                                Label("Return to Camera Shooting", systemImage: "camera.fill")
+                                    .font(.subheadline.weight(.semibold))
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(model.busy || settings.applying)
+                        }
+                    }
+                    .cameraCard()
                 }
                 if let result = settings.lastResult, !result.skipped.isEmpty || !result.failed.isEmpty {
                     VStack(alignment: .leading, spacing: 6) {
@@ -53,6 +67,12 @@ struct ExposurePresetsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
+                if model.xAppRemoteModeActive {
+                    Button("Shoot", systemImage: "camera.fill") {
+                        Task { await model.disconnect() }
+                    }
+                    .disabled(model.busy || settings.applying)
+                }
                 Button("New Preset", systemImage: "plus") {
                     showNewPreset = true
                 }

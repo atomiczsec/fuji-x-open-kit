@@ -36,6 +36,9 @@ struct CameraSettingsView: View {
                     autoISOCard
                     colorAndShootingCard
                     compatibilitySummaryCard
+                    if model.xAppRemoteModeActive {
+                        returnToShootingCard
+                    }
                 }
                 if let status = settings.statusMessage {
                     Label(status, systemImage: "checkmark.circle.fill")
@@ -257,6 +260,25 @@ struct CameraSettingsView: View {
                 }
             }
         }
+        .cameraCard()
+    }
+
+    private var returnToShootingCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label("Ready to Shoot?", systemImage: "camera.viewfinder")
+                .font(.subheadline.weight(.semibold))
+            Text("Unlocks the camera screen and returns control to the camera body with your new settings active.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.leading)
+            CameraPrimaryButton {
+                Task { await model.disconnect() }
+            } label: {
+                Label("Return to Camera Shooting", systemImage: "camera.fill")
+            }
+            .disabled(model.busy || settings.applying)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .cameraCard()
     }
 
