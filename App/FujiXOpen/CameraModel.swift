@@ -809,8 +809,18 @@ final class CameraModel {
         resumeCamera = nil
         clearConnection()
         do { try await camera?.close() } catch { self.error = String(describing: error) }
-        pairing.releaseBluetooth()
-        await pairing.disconnectCameraWiFi()
+        await pairing.sendReturnToShootingOverBLE()
+    }
+
+    func returnCameraToShooting() async {
+        guard !busy else { return }
+        if session != nil {
+            await disconnect()
+            return
+        }
+        busy = true; error = nil
+        defer { finishOperation() }
+        await pairing.sendReturnToShootingOverBLE()
     }
 
     private static func transportFailure(_ error: Error) -> String {

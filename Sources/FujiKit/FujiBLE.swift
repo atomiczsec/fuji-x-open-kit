@@ -430,6 +430,13 @@ public struct FujiBLEDriver: Sendable {
         return WiFiCredentials(ssid: ssid, passphrase: password, readinessTimedOut: !ready)
     }
 
+    public func stopWiFi() async throws {
+        let inventory = try await discover()
+        try require(FujiBLE.WiFi.trigger, in: inventory)
+        trace("Sending BLE Wi-Fi stop (00 00)")
+        try await write([0x00, 0x00], to: FujiBLE.WiFi.trigger)
+    }
+
     private static func hex(_ value: [UInt8]) -> String {
         value.map { String(format: "%02X", $0) }.joined(separator: " ")
     }
