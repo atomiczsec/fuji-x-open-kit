@@ -194,6 +194,80 @@ final class RemoteSettingsTests: XCTestCase {
         try await session.close()
         try await simulator.value
     }
+
+    func testFujiEXIFParserExtractsShutterCountLensAndISO() {
+        let jpeg = Self.makeSyntheticFujiJPEG(shutterCount: 4219, lens: "XF23mmF2 R WR", iso: 800)
+        let parsed = FujiEXIFParser.parse(jpegData: jpeg)
+        XCTAssertEqual(parsed?.shutterCount, 4219)
+        XCTAssertEqual(parsed?.lensModel, "XF23mmF2 R WR")
+        XCTAssertEqual(parsed?.iso, 800)
+
+        var stats = CameraStatistics(cameraModel: "X-T5")
+        stats.recordImport(byteCount: 12_500_000, metadata: parsed)
+        XCTAssertEqual(stats.shutterCount, 4219)
+        XCTAssertEqual(stats.lensName, "XF23mmF2 R WR")
+        XCTAssertEqual(stats.totalPhotosImported, 1)
+        XCTAssertEqual(stats.totalBytesImported, 12_500_000)
+    }
+
+    private static func makeSyntheticFujiJPEG(shutterCount: UInt32, lens: String, iso: UInt16) -> Data {
+        var maker = Data("FUJIFILM".utf8)
+        maker.appendLE(UInt32(12))
+        maker.appendLE(UInt16(1))
+        maker.appendLE(UInt16(0x1438))
+        maker.appendLE(UInt16(4))
+        maker.appendLE(UInt32(1))
+        maker.appendLE(shutterCount)
+
+        let lensBytes = Data(lens.utf8) + Data([0])
+
+        var tiff = Data([0x49, 0x49, 0x2A, 0x00])
+        tiff.appendLE(UInt32(8))
+        tiff.appendLE(UInt16(1))
+        tiff.appendLE(UInt16(0x8769))
+        tiff.appendLE(UInt16(4))
+        tiff.appendLE(UInt32(1))
+        let exifIFDOffset: UInt32 = 8 + 2 + 12 + 4
+        tiff.appendLE(exifIFDOffset)
+        tiff.appendLE(UInt32(0))
+
+        let exifEntriesCount: UInt16 = 3
+        let afterExifIFD = Int(exifIFDOffset) + 2 + Int(exifEntriesCount) * 12 + 4
+        let lensOffset = UInt32(afterExifIFD)
+        let makerOffset = UInt32(afterExifIFD + lensBytes.count)
+
+        tiff.appendLE(exifEntriesCount)
+        tiff.appendLE(UInt16(0x8827))
+        tiff.appendLE(UInt16(3))
+        tiff.appendLE(UInt32(1))
+        tiff.appendLE(iso)
+        tiff.appendLE(UInt16(0))
+
+        tiff.appendLE(UInt16(0xA434))
+        tiff.appendLE(UInt16(2))
+        tiff.appendLE(UInt32(lensBytes.count))
+        tiff.appendLE(lensOffset)
+
+        tiff.appendLE(UInt16(0x927C))
+        tiff.appendLE(UInt16(7))
+        tiff.appendLE(UInt32(maker.count))
+        tiff.appendLE(makerOffset)
+
+        tiff.appendLE(UInt32(0))
+        tiff.append(lensBytes)
+        tiff.append(maker)
+
+        var app1Payload = Data([0x45, 0x78, 0x69, 0x66, 0x00, 0x00])
+        app1Payload.append(tiff)
+        let app1Length = UInt16(app1Payload.count + 2)
+
+        var jpeg = Data([0xFF, 0xD8, 0xFF, 0xE1])
+        jpeg.append(UInt8(app1Length >> 8))
+        jpeg.append(UInt8(app1Length & 0xFF))
+        jpeg.append(app1Payload)
+        jpeg.append(contentsOf: [0xFF, 0xD9])
+        return jpeg
+    }
 }
 
 private actor MockBackupGATTPeripheral: GATTPeripheral {

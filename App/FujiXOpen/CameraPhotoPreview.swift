@@ -160,8 +160,8 @@ struct CameraPhotoPreview: View {
                 loaded = image == nil ? nil : object.id
                 failure = nil
                 do {
-                    if !object.isRAW, cached == nil {
-                        try await Task.sleep(for: .milliseconds(220))
+                    if !object.isRAW, cached == nil, action == "swipe" {
+                        try await Task.sleep(for: .milliseconds(160))
                     }
                     let result = try await model.preview(for: object)
                     guard !Task.isCancelled, current == object.id else { return }

@@ -41,6 +41,7 @@ struct FujiXOpenApp: App {
 struct ContentView: View {
     @Bindable var model: CameraModel
     @State private var settings = CameraSettingsStore()
+    @State private var statsStore = CameraStatsStore()
     @State private var showPairing = false
     @State private var reconnecting = false
     @State private var showManual = false
@@ -78,15 +79,48 @@ struct ContentView: View {
             CameraPhotoPreview(model: model, objects: model.visibleObjects, initial: object.id, openedAt: previewOpenedAt)
                 .tint(.teal)
         }
+        .onAppear {
+            model.onPhotoImported = { byteCount, sampleData in
+                statsStore.recordImportedPhoto(
+                    byteCount: byteCount,
+                    sampleData: sampleData,
+                    fallbackName: model.device?.model ?? model.pairing.savedCamera?.name
+                )
+            }
+            model.onPhotoMetadata = { metadata in
+                statsStore.recordShotMetadata(
+                    metadata,
+                    fallbackName: model.device?.model ?? model.pairing.savedCamera?.name
+                )
+            }
+        }
         .onChange(of: model.device != nil) { _, connected in
             if connected {
                 showPairing = false
                 showManual = false
+                if let device = model.device {
+                    statsStore.recordConnection(
+                        device: device,
+                        battery: model.battery,
+                        storages: model.storages,
+                        fallbackName: model.pairing.savedCamera?.name
+                    )
+                }
             } else {
                 previewObject = nil
                 showCameraDetails = false
                 settings.resetSessionState()
             }
+        }
+        .onChange(of: model.galleryRevision) { _, _ in
+            guard model.device != nil else { return }
+            statsStore.recordGallery(
+                objects: model.objects,
+                fallbackName: model.device?.model ?? model.pairing.savedCamera?.name
+            )
+        }
+        .onChange(of: model.battery) { _, newBattery in
+            statsStore.recordBattery(newBattery)
         }
     }
 
@@ -112,32 +146,17 @@ struct ContentView: View {
     }
 
     private var connectView: some View {
-        CenteredCameraLayout {
-            VStack(spacing: 24) {
-                VStack(spacing: 14) {
-                    Image("FujiStamp")
-                        .resizable()
-                        .scaledToFit()
-                        .frame(width: 160, height: 160)
-                        .accessibilityHidden(true)
-                    Text("Fuji Kit").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
-                    Text("For Fujifilm cameras that use the XApp connection workflow.")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                }
-                let camera = model.pairing.savedCamera
-                CameraPrimaryButton {
-                    reconnecting = camera != nil; showPairing = true
-                } label: {
-                    Label(camera.map { "Connect to \($0.name ?? "camera")" } ?? "Pair a camera",
-                          systemImage: camera == nil ? "plus" : "camera.fill")
-                }
-                .disabled(model.busy)
-                if model.busy { ProgressView("Connecting…") }
-                errorSection
+        CameraHomeDashboardView(
+            model: model,
+            statsStore: statsStore,
+            onPrimaryConnect: {
+                reconnecting = model.pairing.savedCamera != nil
+                showPairing = true
+            },
+            onManualWiFi: {
+                showManual = true
             }
-        }
+        )
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -149,8 +168,9 @@ struct ContentView: View {
                         Task { await model.openRemoteSettingsOnExistingWiFi() }
                     }
                     Button("Connect manually over Wi-Fi", systemImage: "network") { showManual = true }
-                    if model.pairing.savedCamera != nil {
-                        Button("Forget camera", systemImage: "trash", role: .destructive) {
+                    if model.pairing.savedCamera != nil || statsStore.stats != nil {
+                        Button("Forget camera & stats", systemImage: "trash", role: .destructive) {
+                            statsStore.clear()
                             Task { await model.pairing.forget() }
                         }
                     }
@@ -283,6 +303,9 @@ struct ContentView: View {
                 } else if model.busy && !model.loadingThumbnail {
                     if !model.fileProgress.isEmpty && model.transferSummary == nil {
                         ProgressView("Saving photos…", value: model.overallProgress)
+                    } else if let total = model.loadingObjectsCount, total > 0 {
+                        ProgressView("Loading photos (\(model.objects.count) of \(total))…", value: Double(model.objects.count), total: Double(total))
+                            .monospacedDigit()
                     } else {
                         ProgressView(model.objects.isEmpty ? "Loading photos…" : "Working…")
                     }

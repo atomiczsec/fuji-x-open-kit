@@ -47,11 +47,16 @@ private actor PreviewBuffer {
     private var file: TransferFile?
     private(set) var bytes = 0
     private(set) var embedded: UIImage?
+    private(set) var metadata: CameraShotMetadata?
     private(set) var writeError: Error?
 
     init(filename: String) { self.filename = filename }
 
     func append(_ data: Data) async throws {
+        if bytes == 0 && metadata == nil {
+            metadata = FujiEXIFParser.parse(jpegData: data)
+        }
+        bytes += data.count
         if file == nil { file = try TransferFile(filename: filename) }
         try await file?.write(data)
     }
@@ -60,6 +65,9 @@ private actor PreviewBuffer {
 
     func consume(_ data: Data, purpose: PreviewPurpose) async -> Bool {
         let first = bytes == 0
+        if first && metadata == nil {
+            metadata = FujiEXIFParser.parse(jpegData: data)
+        }
         bytes += data.count
         if first && purpose == .prefetch {
             embedded = EmbeddedJPEG.image(in: data)
@@ -68,7 +76,10 @@ private actor PreviewBuffer {
             }
             return false
         }
-        do { try await append(data) }
+        do {
+            if file == nil { file = try TransferFile(filename: filename) }
+            try await file?.write(data)
+        }
         catch { writeError = error; return false }
         return true
     }
@@ -173,6 +184,9 @@ final class CameraModel {
     var transferSummary: String?
     private(set) var loadingThumbnail = false
     private(set) var galleryRevision = 0
+    private(set) var loadingObjectsCount: Int?
+    @ObservationIgnored var onPhotoImported: (@MainActor (UInt64, Data?) -> Void)?
+    @ObservationIgnored var onPhotoMetadata: (@MainActor (CameraShotMetadata) -> Void)?
     let trace = CameraConnectionTrace()
     @ObservationIgnored private var session: (any CameraConnection)?
     @ObservationIgnored private var connectedCamera: DiscoveredCamera?
@@ -453,17 +467,32 @@ final class CameraModel {
     func loadObjects() async {
         guard !busy, !authorizing, let session else { return }
         busy = true; error = nil
-        defer { finishOperation() }
+        loadingObjectsCount = nil
+        defer {
+            loadingObjectsCount = nil
+            finishOperation()
+        }
         do {
-            var values: [CameraObject] = []
-            for id in try await session.getObjectHandles(storageID: .max) {
-                values.append(CameraObject(id: id, info: try await session.getObjectInfo(id)))
-            }
-            objects = values
+            let handles = try await session.getObjectHandles(storageID: .max)
+            loadingObjectsCount = handles.count
             galleryRevision += 1
             previews.removeAllObjects()
             thumbnails.removeAllObjects()
             missingThumbnails.removeAll()
+            objects = []
+            var values: [CameraObject] = []
+            values.reserveCapacity(handles.count)
+            for (index, id) in handles.enumerated() {
+                try Task.checkCancellation()
+                values.append(CameraObject(id: id, info: try await session.getObjectInfo(id)))
+                let loaded = index + 1
+                if loaded == 5 || (loaded > 5 && loaded % 10 == 0) || loaded == handles.count {
+                    objects = values
+                }
+            }
+            if handles.isEmpty {
+                objects = []
+            }
             selected.formIntersection(values.map(\.id))
         } catch { await handleCameraError(error) }
     }
@@ -572,6 +601,9 @@ final class CameraModel {
                     }
                 } else {
                     try await session.getObject(object.id) { try await buffer.append($0) }
+                }
+                if let metadata = await buffer.metadata {
+                    onPhotoMetadata?(metadata)
                 }
                 guard request.wanted, revision == galleryRevision else { throw CancellationError() }
                 let image = try await buffer.finish(purpose: purpose)
@@ -710,8 +742,10 @@ final class CameraModel {
                 let file = try TransferFile(filename: object.info.filename)
                 do {
                     let priorBytes = savedBytes
+                    let sample = HeaderSampleCollector(limit: 65_536)
                     try await session.getObject(object.id) { [weak self] chunk in
                         try await file.write(chunk)
+                        await sample.append(chunk)
                         await self?.advance(object: object, count: chunk.count, priorBytes: priorBytes, total: total)
                     }
                     try await file.finish()
@@ -720,6 +754,8 @@ final class CameraModel {
                         throw ImportFailure(message: "\(object.info.filename): \(object.isRAW ? "RAW may not be supported by Photos on this device. " : "")\(error.localizedDescription)")
                     }
                     await file.remove()
+                    let headerData = await sample.snapshot()
+                    onPhotoImported?(UInt64(object.info.size), headerData)
                     savedBytes += UInt64(object.info.size); saved += 1
                     completed.insert(object.id)
                     selected.remove(object.id)
@@ -773,4 +809,23 @@ final class CameraModel {
 struct ImportFailure: LocalizedError {
     let message: String
     var errorDescription: String? { message }
+}
+
+private actor HeaderSampleCollector {
+    private let limit: Int
+    private var buffer = Data()
+
+    init(limit: Int) {
+        self.limit = limit
+    }
+
+    func append(_ chunk: Data) {
+        guard buffer.count < limit else { return }
+        let remaining = limit - buffer.count
+        buffer.append(chunk.prefix(remaining))
+    }
+
+    func snapshot() -> Data {
+        buffer
+    }
 }

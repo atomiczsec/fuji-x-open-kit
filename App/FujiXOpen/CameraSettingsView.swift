@@ -99,18 +99,30 @@ struct CameraSettingsView: View {
 
     private var emptyState: some View {
         VStack(spacing: 14) {
-            Image(systemName: "slider.horizontal.3")
+            Image(systemName: "photo.on.rectangle.angled")
                 .font(.largeTitle)
                 .foregroundStyle(.teal)
-            Text("No remote properties reported")
+            Text("Connected in Gallery Mode")
                 .font(.headline)
-            Text("Connect in Remote Shooting mode or tap Refresh to query supported properties from this camera.")
+            Text("Your camera’s Wi-Fi is currently in XApp Gallery mode for fast photo browsing and import. Live exposure controls require a Remote Shooting Wi-Fi session, while Presets and Backups stay available anytime.")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
-            CameraPrimaryButton {
-                Task { await settings.loadSettings(from: model, force: true) }
-            } label: {
-                Label("Load Camera Settings", systemImage: "arrow.clockwise")
+                .multilineTextAlignment(.center)
+            HStack(spacing: 10) {
+                Button {
+                    showCompatibility = true
+                } label: {
+                    Label("Compatibility", systemImage: "cpu")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                Button {
+                    Task { await settings.loadSettings(from: model, force: true) }
+                } label: {
+                    Label("Check Again", systemImage: "arrow.clockwise")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
             }
         }
         .cameraCard()
