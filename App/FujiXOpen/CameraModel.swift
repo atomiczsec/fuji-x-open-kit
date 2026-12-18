@@ -24,6 +24,8 @@ protocol PartialPreviewReading: Sendable {
 }
 
 protocol CameraPropertyControlling: Sendable {
+    func enterXAppRemoteShooting() async throws -> [UInt16: DevicePropertyDescription]
+    func exitXAppRemoteShooting() async throws
     func batchPropertyDescriptions(_ codes: [UInt16]) async throws -> [UInt16: DevicePropertyDescription]
     func getPropertyDescription(_ code: UInt16) async throws -> DevicePropertyDescription
     func getPropertyValue(_ code: UInt16, dataType: PTPDataType) async throws -> PTPPropertyValue
@@ -216,7 +218,8 @@ final class CameraModel {
     @ObservationIgnored private let makeSession: @Sendable (String, UInt16) async throws -> any CameraConnection
     @ObservationIgnored private let importer: any PhotoImporting
     @ObservationIgnored private var initializationMode: CameraSession.InitializationMode = .wirelessCommunication
-    var isGalleryOnlyMode: Bool { initializationMode == .bluetoothXApp }
+    private(set) var xAppRemoteModeActive = false
+    var isGalleryOnlyMode: Bool { initializationMode == .bluetoothXApp && !xAppRemoteModeActive }
     @ObservationIgnored lazy var pairing = CameraPairing(bluetooth: CoreCameraBluetooth(), trace: trace,
         connectWhenReachable: { [weak self] in
             guard let self else { throw CancellationError() }
@@ -361,30 +364,22 @@ final class CameraModel {
         }
     }
 
-    func switchToRemoteMode() async {
-        guard !busy else { return }
-        let target = connectedCamera ?? DiscoveredCamera(host: "192.168.0.1", port: FujiWire.commandPort)
-        busy = true
-        error = nil
-        defer { finishOperation() }
-        let previousSession = session
-        resumeCamera = nil
-        clearConnection()
-        try? await previousSession?.close()
-        initializationMode = .remoteShooting
+    func switchToRemoteMode() async throws -> [UInt16: DevicePropertyDescription] {
+        let descriptions = try await performPropertyOperation { controller in
+            try await controller.enterXAppRemoteShooting()
+        }
+        xAppRemoteModeActive = true
+        return descriptions
+    }
+
+    func switchToGalleryModeIfNeeded() async {
+        guard xAppRemoteModeActive else { return }
         do {
-            for attempt in 0..<3 {
-                if try await openConnection(to: target, waitForRoute: true) {
-                    return
-                }
-                guard attempt < 2 else { break }
-                try await Task.sleep(for: .milliseconds(700))
+            try await performPropertyOperation { controller in
+                try await controller.exitXAppRemoteShooting()
             }
-            pairing.releaseBluetooth()
-            self.error = "Gallery session closed. Start Remote Shooting Wi-Fi on your camera, then open ⋯ → Open remote settings on camera Wi-Fi."
+            xAppRemoteModeActive = false
         } catch {
-            pairing.releaseBluetooth()
-            self.error = "This camera’s Gallery Wi-Fi doesn’t allow live exposure control. Start Remote Shooting Wi-Fi on the camera, then tap ⋯ → Open remote settings on camera Wi-Fi."
         }
     }
 
@@ -493,6 +488,9 @@ final class CameraModel {
     }
 
     func loadObjects() async {
+        if xAppRemoteModeActive {
+            await switchToGalleryModeIfNeeded()
+        }
         guard !busy, !authorizing, let session else { return }
         busy = true; error = nil
         loadingObjectsCount = nil
@@ -825,6 +823,7 @@ final class CameraModel {
         keepaliveTask?.cancel(); keepaliveTask = nil
         telemetryTask?.cancel(); telemetryTask = nil; session = nil
         connectedCamera = nil
+        xAppRemoteModeActive = false
         device = nil; battery = nil; storages = []; objects = []; selected = []
         galleryRevision += 1
         previews.removeAllObjects()

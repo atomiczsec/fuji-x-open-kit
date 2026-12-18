@@ -12,6 +12,8 @@ public actor CameraSession {
     private var active = false
     private var ready = false
     private var xApp = false
+    private var xAppRemoteActive = false
+    private var openCaptureTransactionID: UInt32?
     private var initialGalleryHandles: [UInt32]?
     private var value = ConnectionTelemetry()
     private var subscribers: [UUID: AsyncStream<ConnectionTelemetry>.Continuation] = [:]
@@ -433,10 +435,72 @@ public actor CameraSession {
         return payload.first
     }
 
-    public var supportsPropertyDescriptions: Bool { !xApp }
+    public var supportsPropertyDescriptions: Bool { !xApp || xAppRemoteActive }
+
+    public var isXAppRemoteActive: Bool { xAppRemoteActive }
+
+    public func enterXAppRemoteShooting() async throws -> [UInt16: DevicePropertyDescription] {
+        if !xApp {
+            return try await batchPropertyDescriptions(CameraCapabilityProfile.corePropertyCodes)
+        }
+        var result: [UInt16: DevicePropertyDescription] = [:]
+        _ = try await performTransaction {
+            if !self.xAppRemoteActive {
+                try await self.setProperty16(.cameraState, value: UInt16(FujiCameraState.remoteAccess.rawValue))
+                try await self.setProperty16(.clientState, value: FujiClientMode.xAppRemoteLiveView.rawValue)
+                let versionData = try await self.property(.remoteExVersion)
+                _ = try await self.operation(
+                    .setDevicePropValue,
+                    parameters: [UInt32(FujiPropertyCode.remoteExVersion.rawValue)],
+                    outgoing: versionData
+                )
+            }
+            let bulkData = try await self.operation(.getPropertyDescriptors)
+            result = DevicePropertyDescription.parseFujiBulkDescriptors(bulkData)
+            if !self.xAppRemoteActive {
+                let captureTx = self.transaction
+                _ = try await self.operation(.initiateOpenCapture, parameters: [0, 0])
+                self.openCaptureTransactionID = captureTx
+                self.xAppRemoteActive = true
+            }
+            if let eventPayload = try? await self.property(.eventsList), eventPayload.count >= 2 {
+                var reader = DatasetReader(eventPayload)
+                if let count = try? reader.read(UInt16.self) {
+                    for _ in 0..<Int(count) {
+                        guard reader.offset + 6 <= eventPayload.count,
+                              let code = try? reader.read(UInt16.self),
+                              let rawVal = try? reader.read(UInt32.self),
+                              let desc = result[code],
+                              let typed = PTPPropertyValue.integer(Int(rawVal), as: desc.dataType)
+                        else { continue }
+                        result[code] = desc.updatingValue(typed)
+                    }
+                }
+            }
+            return Data()
+        }
+        return result
+    }
+
+    public func exitXAppRemoteShooting() async throws {
+        guard xApp, xAppRemoteActive else { return }
+        _ = try await performTransaction {
+            _ = try? await self.property(.eventsList)
+            if let captureTx = self.openCaptureTransactionID {
+                _ = try? await self.operation(.terminateOpenCapture, parameters: [captureTx])
+                self.openCaptureTransactionID = nil
+            }
+            try await self.setProperty16(.cameraState, value: UInt16(FujiCameraState.remoteAccess.rawValue))
+            _ = try? await self.property(.eventsList)
+            _ = try? await self.property(.eventsList)
+            try await self.setProperty16(.clientState, value: FujiClientMode.xAppGallery.rawValue)
+            self.xAppRemoteActive = false
+            return Data()
+        }
+    }
 
     public func getPropertyDescription(_ code: UInt16) async throws -> DevicePropertyDescription {
-        if xApp {
+        if xApp && !xAppRemoteActive {
             throw PTPError.response(ResponseCode.operationNotSupported.rawValue)
         }
         let data = try await perform(.getDevicePropDesc, parameters: [UInt32(code)])

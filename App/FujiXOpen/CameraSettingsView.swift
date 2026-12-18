@@ -109,11 +109,11 @@ struct CameraSettingsView: View {
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
             CameraPrimaryButton {
-                Task { await model.switchToRemoteMode() }
+                Task { await settings.switchToRemoteMode(on: model) }
             } label: {
                 Label("Switch to Remote Shooting", systemImage: "slider.horizontal.3")
             }
-            .disabled(model.busy)
+            .disabled(model.busy || settings.loading)
             HStack(spacing: 10) {
                 Button {
                     showCompatibility = true

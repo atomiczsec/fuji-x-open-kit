@@ -210,6 +210,32 @@ final class RemoteSettingsTests: XCTestCase {
         XCTAssertEqual(stats.totalBytesImported, 12_500_000)
     }
 
+    func testXAppInPlaceRemoteShootingSwitchAndBulkDescriptors() async throws {
+        var config = FujiCameraSimulator.Configuration()
+        config.xApp = true
+        let (client, server) = InMemoryTransport.pair()
+        let simulator = Task { try await FujiCameraSimulator(configuration: config).serve(transport: server) }
+        let session = CameraSession(transport: client)
+        try await session.connect(mode: .bluetoothXApp)
+
+        let descriptions = try await session.enterXAppRemoteShooting()
+        XCTAssertFalse(descriptions.isEmpty)
+        XCTAssertEqual(descriptions[PTPPropertyCode.exposureIndex.rawValue]?.currentValue, .uint16(400))
+        let active = await session.isXAppRemoteActive
+        XCTAssertTrue(active)
+
+        try await session.setPropertyValue(PTPPropertyCode.exposureIndex.rawValue, value: .uint16(1600))
+        let updatedISO = try await session.getPropertyValue(PTPPropertyCode.exposureIndex.rawValue, dataType: .uint16)
+        XCTAssertEqual(updatedISO, .uint16(1600))
+
+        try await session.exitXAppRemoteShooting()
+        let activeAfterExit = await session.isXAppRemoteActive
+        XCTAssertFalse(activeAfterExit)
+
+        try await session.close()
+        try await simulator.value
+    }
+
     private static func makeSyntheticFujiJPEG(shutterCount: UInt32, lens: String, iso: UInt16) -> Data {
         var maker = Data("FUJIFILM".utf8)
         maker.appendLE(UInt32(12))

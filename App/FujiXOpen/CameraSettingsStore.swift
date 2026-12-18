@@ -41,6 +41,26 @@ final class CameraSettingsStore {
         error = nil
     }
 
+    func switchToRemoteMode(on model: CameraModel) async {
+        guard let device = model.device else { return }
+        loading = true
+        error = nil
+        statusMessage = nil
+        defer { loading = false }
+        do {
+            let loaded = try await model.switchToRemoteMode()
+            descriptions = loaded
+            rebuildDerivedState(device: device)
+            if loaded.isEmpty {
+                error = "Switched to Remote Shooting mode, but the camera reported no controllable properties."
+            } else {
+                statusMessage = "Remote Shooting active (\(loaded.count) properties)."
+            }
+        } catch {
+            self.error = "Couldn’t switch to Remote Shooting: \(String(describing: error))"
+        }
+    }
+
     func loadSettings(from model: CameraModel, force: Bool = false) async {
         guard let device = model.device else { return }
         if model.isGalleryOnlyMode {
@@ -56,8 +76,13 @@ final class CameraSettingsStore {
             CameraCapabilityProfile.corePropertyCodes + device.devicePropertiesSupported
         )).sorted()
         do {
-            let loaded = try await model.performPropertyOperation { controller in
-                try await controller.batchPropertyDescriptions(requestedCodes)
+            let loaded: [UInt16: DevicePropertyDescription]
+            if model.xAppRemoteModeActive {
+                loaded = try await model.switchToRemoteMode()
+            } else {
+                loaded = try await model.performPropertyOperation { controller in
+                    try await controller.batchPropertyDescriptions(requestedCodes)
+                }
             }
             descriptions = loaded
             rebuildDerivedState(device: device)

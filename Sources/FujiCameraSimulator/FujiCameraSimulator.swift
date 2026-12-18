@@ -477,7 +477,8 @@ public struct FujiCameraSimulator: Sendable {
                         payload = data
                     case UInt32(FujiPropertyCode.imageGetVersion.rawValue),
                         UInt32(FujiPropertyCode.getObjectVersion.rawValue),
-                        UInt32(FujiPropertyCode.remoteGetObjectVersion.rawValue):
+                        UInt32(FujiPropertyCode.remoteGetObjectVersion.rawValue),
+                        UInt32(FujiPropertyCode.remoteExVersion.rawValue):
                         var data = Data()
                         data.appendLE(UInt32(1))
                         payload = data
@@ -501,6 +502,10 @@ public struct FujiCameraSimulator: Sendable {
                             } else {
                                 downloadPrepared = true
                             }
+                        } else if parameter == UInt32(FujiPropertyCode.cameraState.rawValue)
+                            || parameter == UInt32(FujiPropertyCode.clientState.rawValue)
+                            || parameter == UInt32(FujiPropertyCode.remoteExVersion.rawValue) {
+                            break
                         } else if let outgoing, await propertyStore.description(for: code) != nil {
                             response = await propertyStore.setValue(outgoing, for: code)
                         } else {
@@ -512,8 +517,11 @@ public struct FujiCameraSimulator: Sendable {
                 case .resetDevicePropValue:
                     let code = UInt16(truncatingIfNeeded: parameter)
                     response = await propertyStore.resetValue(for: code)
-                case .initiateOpenCapture:
+                case .initiateOpenCapture, .terminateOpenCapture:
                     break
+                case .getPropertyDescriptors:
+                    let all = await propertyStore.descriptions.values.sorted { $0.code < $1.code }
+                    payload = DevicePropertyDescription.encodeFujiBulkDescriptors(all)
                 case .getFilterProps, .getImageImportDates, .getPreviewObjectInfo, .getPreviewThumb:
                     response = ResponseCode.operationNotSupported.rawValue
                 case nil:

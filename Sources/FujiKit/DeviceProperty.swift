@@ -257,6 +257,39 @@ public struct DevicePropertyDescription: Equatable, Codable, Sendable {
             form: form
         )
     }
+
+    public static func parseFujiBulkDescriptors(_ data: Data) -> [UInt16: DevicePropertyDescription] {
+        guard data.count >= 4, let count = try? data.integer(at: 0, as: UInt32.self) else {
+            return [:]
+        }
+        var offset = 4
+        var result: [UInt16: DevicePropertyDescription] = [:]
+        for _ in 0..<count {
+            guard offset + 4 <= data.count,
+                  let entryLength = try? data.integer(at: offset, as: UInt32.self),
+                  entryLength >= 4
+            else { break }
+            let end = offset + Int(entryLength)
+            guard end <= data.count else { break }
+            let body = Data(data[(offset + 4)..<end])
+            if let desc = try? DevicePropertyDescription(data: body) {
+                result[desc.code] = desc
+            }
+            offset = end
+        }
+        return result
+    }
+
+    public static func encodeFujiBulkDescriptors(_ descriptions: [DevicePropertyDescription]) -> Data {
+        var data = Data()
+        data.appendLE(UInt32(descriptions.count))
+        for desc in descriptions {
+            let encoded = desc.encoded()
+            data.appendLE(UInt32(encoded.count + 4))
+            data.append(encoded)
+        }
+        return data
+    }
 }
 
 public struct CameraEvent: Equatable, Hashable, Sendable {
@@ -395,6 +428,12 @@ public enum ExposureValueFormatter {
         if raw == 0x8000_0001 { return "AUTO1" }
         if raw == 0x8000_0002 { return "AUTO2" }
         if raw == 0x8000_0003 { return "AUTO3" }
+        if (raw & 0x8000_0000) != 0 {
+            return "AUTO (\(raw & 0x7FFF_FFFF))"
+        }
+        if (raw & 0x4000_0000) != 0 {
+            return "ISO \(raw & 0x3FFF_FFFF)"
+        }
         return "ISO \(raw)"
     }
 

@@ -115,7 +115,7 @@ struct ExposurePresetsView: View {
                 Spacer(minLength: 0)
             }
             Button {
-                Task { await model.switchToRemoteMode() }
+                Task { await settings.switchToRemoteMode(on: model) }
             } label: {
                 Label("Switch to Remote Shooting", systemImage: "slider.horizontal.3")
                     .font(.subheadline.weight(.semibold))
@@ -123,7 +123,7 @@ struct ExposurePresetsView: View {
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.regular)
-            .disabled(model.busy)
+            .disabled(model.busy || settings.loading)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .cameraCard()
