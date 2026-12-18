@@ -8,6 +8,10 @@ public enum ResponseCode: UInt16, Sendable {
     case operationNotSupported
     case invalidObjectHandle = 0x2009
     case devicePropNotSupported = 0x200a
+    case accessDenied = 0x200f
     case noThumbnailPresent = 0x2010
+    case deviceBusy = 0x2019
+    case invalidDevicePropFormat = 0x201b
+    case invalidDevicePropValue = 0x201c
     case sessionAlreadyOpen = 0x201e
 }

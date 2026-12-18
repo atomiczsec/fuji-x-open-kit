@@ -8,9 +8,10 @@ struct CameraPhotoThumbnail: View {
     @State private var image: UIImage?
 
     var body: some View {
+        let displayed = image ?? model.cachedThumbnail(for: object)
         Group {
-            if let image {
-                Image(uiImage: image).resizable().scaledToFill()
+            if let displayed {
+                Image(uiImage: displayed).resizable().scaledToFill()
             } else {
                 Image(systemName: "photo").foregroundStyle(.secondary)
             }
@@ -19,11 +20,20 @@ struct CameraPhotoThumbnail: View {
         .background(.quaternary)
         .clipShape(.rect(cornerRadius: 7))
         .accessibilityHidden(true)
+        .onChange(of: model.thumbnailRevision) { _, _ in
+            if image == nil, let cached = model.cachedThumbnail(for: object) {
+                image = cached
+            }
+        }
         .task(id: [model.galleryRevision, paused ? 1 : 0]) {
             guard !paused else { return }
             image = model.cachedThumbnail(for: object)
             guard image == nil else { return }
             do { try await Task.sleep(for: .milliseconds(180)) } catch { return }
+            if let cached = model.cachedThumbnail(for: object) {
+                image = cached
+                return
+            }
             let result = await model.thumbnail(for: object)
             if !Task.isCancelled { image = result }
         }
@@ -160,8 +170,8 @@ struct CameraPhotoPreview: View {
                 loaded = image == nil ? nil : object.id
                 failure = nil
                 do {
-                    if !object.isRAW, cached == nil {
-                        try await Task.sleep(for: .milliseconds(220))
+                    if !object.isRAW, cached == nil, action == "swipe" {
+                        try await Task.sleep(for: .milliseconds(160))
                     }
                     let result = try await model.preview(for: object)
                     guard !Task.isCancelled, current == object.id else { return }

@@ -4,6 +4,7 @@ public actor CameraSession {
     public enum InitializationMode: Equatable, Sendable {
         case wirelessCommunication
         case bluetoothXApp
+        case remoteShooting
     }
 
     private let wire: WireConnection
@@ -11,6 +12,8 @@ public actor CameraSession {
     private var active = false
     private var ready = false
     private var xApp = false
+    private var xAppRemoteActive = false
+    private var openCaptureTransactionID: UInt32?
     private var initialGalleryHandles: [UInt32]?
     private var value = ConnectionTelemetry()
     private var subscribers: [UUID: AsyncStream<ConnectionTelemetry>.Continuation] = [:]
@@ -144,7 +147,8 @@ public actor CameraSession {
         xApp = initializationMode == .bluetoothXApp && (versions[.remoteVersion] ?? 0) >= 0x20007
 
         let supportsRemote =
-            versions[.remoteVersion] != nil
+            initializationMode == .remoteShooting
+            || versions[.remoteVersion] != nil
             || state == FujiCameraState.remoteAccess.rawValue
         let mode: FujiClientMode
         if xApp {
@@ -225,12 +229,24 @@ public actor CameraSession {
             return []
         }
         _ = try await operation(.getPreviewThumb, parameters: [0x10000001])
-        _ = try await operation(.getFilterProps)
+        _ = try await retryWhileBusy { try await self.operation(.getFilterProps) }
         _ = try await property(.filterState)
-        _ = try await operation(.getImageImportDates, parameters: [0, 30000])
+        _ = try await retryWhileBusy { try await self.operation(.getImageImportDates, parameters: [0, 30000]) }
         _ = try await property(.filteredObjectCount)
         var reader = DatasetReader(try await property(.filteredObjectHandles))
         return try reader.array()
+    }
+
+    private func retryWhileBusy<T>(_ body: () async throws -> T) async throws -> T {
+        for attempt in 0..<6 {
+            do {
+                return try await body()
+            } catch PTPError.response(ResponseCode.deviceBusy.rawValue) where attempt < 5 {
+                trace("Camera busy (2019); retrying (\(attempt + 1)/5)")
+                try await Task.sleep(for: .milliseconds(150))
+            }
+        }
+        return try await body()
     }
 
     private func setProperty16(_ code: FujiPropertyCode, value: UInt16) async throws {
@@ -419,6 +435,133 @@ public actor CameraSession {
         return payload.first
     }
 
+    public var supportsPropertyDescriptions: Bool { !xApp || xAppRemoteActive }
+
+    public var isXAppRemoteActive: Bool { xAppRemoteActive }
+
+    public func enterXAppRemoteShooting() async throws -> [UInt16: DevicePropertyDescription] {
+        if !xApp {
+            return try await batchPropertyDescriptions(CameraCapabilityProfile.corePropertyCodes)
+        }
+        var result: [UInt16: DevicePropertyDescription] = [:]
+        _ = try await performTransaction {
+            if !self.xAppRemoteActive {
+                try await self.setProperty16(.clientState, value: FujiClientMode.xAppRemoteLiveView.rawValue)
+                let versionData = try await self.property(.remoteExVersion)
+                _ = try await self.operation(
+                    .setDevicePropValue,
+                    parameters: [UInt32(FujiPropertyCode.remoteExVersion.rawValue)],
+                    outgoing: versionData
+                )
+            }
+            let bulkData = try await self.operation(.getPropertyDescriptors)
+            result = DevicePropertyDescription.parseFujiBulkDescriptors(bulkData)
+            if !self.xAppRemoteActive {
+                let captureTx = self.transaction
+                _ = try await self.operation(.initiateOpenCapture, parameters: [0, 0])
+                self.openCaptureTransactionID = captureTx
+                self.xAppRemoteActive = true
+            }
+            if let eventPayload = try? await self.property(.eventsList), eventPayload.count >= 2 {
+                var reader = DatasetReader(eventPayload)
+                if let count = try? reader.read(UInt16.self) {
+                    for _ in 0..<Int(count) {
+                        guard reader.offset + 6 <= eventPayload.count,
+                              let code = try? reader.read(UInt16.self),
+                              let rawVal = try? reader.read(UInt32.self),
+                              let desc = result[code],
+                              let typed = PTPPropertyValue.integer(Int(rawVal), as: desc.dataType)
+                        else { continue }
+                        result[code] = desc.updatingValue(typed)
+                    }
+                }
+            }
+            return Data()
+        }
+        return result
+    }
+
+    public func exitXAppRemoteShooting() async throws {
+        guard xApp, xAppRemoteActive else { return }
+        _ = try await performTransaction {
+            _ = try? await self.property(.eventsList)
+            if let captureTx = self.openCaptureTransactionID {
+                _ = try? await self.operation(.terminateOpenCapture, parameters: [captureTx])
+                self.openCaptureTransactionID = nil
+            }
+            try await self.setProperty16(.cameraState, value: UInt16(FujiCameraState.remoteAccess.rawValue))
+            _ = try? await self.property(.eventsList)
+            _ = try? await self.property(.eventsList)
+            try await self.setProperty16(.clientState, value: FujiClientMode.xAppGallery.rawValue)
+            self.xAppRemoteActive = false
+            return Data()
+        }
+    }
+
+    public func getPropertyDescription(_ code: UInt16) async throws -> DevicePropertyDescription {
+        if xApp && !xAppRemoteActive {
+            throw PTPError.response(ResponseCode.operationNotSupported.rawValue)
+        }
+        let data = try await perform(.getDevicePropDesc, parameters: [UInt32(code)])
+        return try DevicePropertyDescription(data: data)
+    }
+
+    public func getRawPropertyValue(_ code: UInt16) async throws -> Data {
+        try await perform(.getDevicePropValue, parameters: [UInt32(code)])
+    }
+
+    public func getPropertyValue(_ code: UInt16, dataType: PTPDataType) async throws -> PTPPropertyValue {
+        let data = try await getRawPropertyValue(code)
+        return try PTPPropertyValue.decode(data: data, dataType: dataType)
+    }
+
+    public func setPropertyValue(_ code: UInt16, value: PTPPropertyValue) async throws {
+        _ = try await performTransaction {
+            try await self.operation(
+                .setDevicePropValue,
+                parameters: [UInt32(code)],
+                outgoing: value.encoded()
+            )
+        }
+    }
+
+    public func resetPropertyValue(_ code: UInt16) async throws {
+        _ = try await perform(.resetDevicePropValue, parameters: [UInt32(code)])
+    }
+
+    public func pollEvents() async throws -> [CameraEvent] {
+        let payload = try await perform(
+            .getDevicePropValue,
+            parameters: [UInt32(FujiPropertyCode.eventsList.rawValue)]
+        )
+        guard payload.count >= 2 else { return [] }
+        var reader = DatasetReader(payload)
+        let count = Int(try reader.read(UInt16.self))
+        var events: [CameraEvent] = []
+        events.reserveCapacity(count)
+        for _ in 0..<count {
+            guard reader.offset + 6 <= payload.count else { break }
+            let code = try reader.read(UInt16.self)
+            let value = try reader.read(UInt32.self)
+            events.append(CameraEvent(propertyCode: code, value: value))
+        }
+        return events
+    }
+
+    public func batchPropertyDescriptions(_ codes: [UInt16]) async throws -> [UInt16: DevicePropertyDescription] {
+        var descriptions: [UInt16: DevicePropertyDescription] = [:]
+        for code in codes {
+            do {
+                descriptions[code] = try await getPropertyDescription(code)
+            } catch PTPError.response(ResponseCode.devicePropNotSupported.rawValue),
+                    PTPError.response(ResponseCode.operationNotSupported.rawValue),
+                    PTPError.response(ResponseCode.generalError.rawValue) {
+                continue
+            }
+        }
+        return descriptions
+    }
+
     public func getObjectHandles(storageID: UInt32 = .max) async throws -> [UInt32] {
         if xApp {
             var handles: [UInt32] = []
@@ -517,6 +660,11 @@ public actor CameraSession {
         }
         trace("Local session close requested")
         if ready {
+            if let captureTx = openCaptureTransactionID {
+                openCaptureTransactionID = nil
+                xAppRemoteActive = false
+                _ = try? await perform(.terminateOpenCapture, parameters: [captureTx])
+            }
             do {
                 _ = try await perform(.closeSession)
             } catch {
@@ -527,6 +675,8 @@ public actor CameraSession {
             }
         }
         ready = false
+        xAppRemoteActive = false
+        openCaptureTransactionID = nil
         await wire.close()
         await publish(.disconnected)
         for continuation in subscribers.values {

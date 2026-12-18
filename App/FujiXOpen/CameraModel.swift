@@ -23,7 +23,17 @@ protocol PartialPreviewReading: Sendable {
     func readPreview(_ handle: UInt32, consume: @escaping @Sendable (Data) async -> Bool) async throws
 }
 
-extension CameraSession: CameraConnection, PartialPreviewReading {}
+protocol CameraPropertyControlling: Sendable {
+    func enterXAppRemoteShooting() async throws -> [UInt16: DevicePropertyDescription]
+    func exitXAppRemoteShooting() async throws
+    func batchPropertyDescriptions(_ codes: [UInt16]) async throws -> [UInt16: DevicePropertyDescription]
+    func getPropertyDescription(_ code: UInt16) async throws -> DevicePropertyDescription
+    func getPropertyValue(_ code: UInt16, dataType: PTPDataType) async throws -> PTPPropertyValue
+    func setPropertyValue(_ code: UInt16, value: PTPPropertyValue) async throws
+    func pollEvents() async throws -> [CameraEvent]
+}
+
+extension CameraSession: CameraConnection, PartialPreviewReading, CameraPropertyControlling {}
 
 enum PreviewPurpose {
     case display, prefetch, detail
@@ -39,11 +49,16 @@ private actor PreviewBuffer {
     private var file: TransferFile?
     private(set) var bytes = 0
     private(set) var embedded: UIImage?
+    private(set) var metadata: CameraShotMetadata?
     private(set) var writeError: Error?
 
     init(filename: String) { self.filename = filename }
 
     func append(_ data: Data) async throws {
+        if bytes == 0 && metadata == nil {
+            metadata = FujiEXIFParser.parse(jpegData: data)
+        }
+        bytes += data.count
         if file == nil { file = try TransferFile(filename: filename) }
         try await file?.write(data)
     }
@@ -52,6 +67,9 @@ private actor PreviewBuffer {
 
     func consume(_ data: Data, purpose: PreviewPurpose) async -> Bool {
         let first = bytes == 0
+        if first && metadata == nil {
+            metadata = FujiEXIFParser.parse(jpegData: data)
+        }
         bytes += data.count
         if first && purpose == .prefetch {
             embedded = EmbeddedJPEG.image(in: data)
@@ -60,7 +78,10 @@ private actor PreviewBuffer {
             }
             return false
         }
-        do { try await append(data) }
+        do {
+            if file == nil { file = try TransferFile(filename: filename) }
+            try await file?.write(data)
+        }
         catch { writeError = error; return false }
         return true
     }
@@ -163,8 +184,14 @@ final class CameraModel {
     var fileProgress: [UInt32: Double] = [:]
     var overallProgress: Double = 0
     var transferSummary: String?
+    var disconnectNotice: String?
     private(set) var loadingThumbnail = false
+    private(set) var loadingGallery = false
     private(set) var galleryRevision = 0
+    private(set) var thumbnailRevision = 0
+    private(set) var loadingObjectsCount: Int?
+    @ObservationIgnored var onPhotoImported: (@MainActor (UInt64, Data?) -> Void)?
+    @ObservationIgnored var onPhotoMetadata: (@MainActor (CameraShotMetadata) -> Void)?
     let trace = CameraConnectionTrace()
     @ObservationIgnored private var session: (any CameraConnection)?
     @ObservationIgnored private var connectedCamera: DiscoveredCamera?
@@ -194,6 +221,8 @@ final class CameraModel {
     @ObservationIgnored private let makeSession: @Sendable (String, UInt16) async throws -> any CameraConnection
     @ObservationIgnored private let importer: any PhotoImporting
     @ObservationIgnored private var initializationMode: CameraSession.InitializationMode = .wirelessCommunication
+    private(set) var xAppRemoteModeActive = false
+    var isGalleryOnlyMode: Bool { initializationMode == .bluetoothXApp && !xAppRemoteModeActive }
     @ObservationIgnored lazy var pairing = CameraPairing(bluetooth: CoreCameraBluetooth(), trace: trace,
         connectWhenReachable: { [weak self] in
             guard let self else { throw CancellationError() }
@@ -282,7 +311,7 @@ final class CameraModel {
 
     func connect(_ candidate: DiscoveredCamera) async {
         guard !busy, session == nil else { return }
-        busy = true; error = nil
+        busy = true; error = nil; disconnectNotice = nil
         initializationMode = .wirelessCommunication
         defer { finishOperation() }
         do { try await openConnection(to: candidate) }
@@ -295,7 +324,7 @@ final class CameraModel {
 
     func connectGallery(waitForRoute: Bool) async throws -> Bool {
         guard !busy, session == nil else { throw PTPError.busy }
-        busy = true; error = nil
+        busy = true; error = nil; disconnectNotice = nil
         initializationMode = .bluetoothXApp
         defer { finishOperation() }
         return try await openConnection(to: DiscoveredCamera(host: "192.168.0.1", port: FujiWire.commandPort),
@@ -313,6 +342,72 @@ final class CameraModel {
             self.error = "Couldn’t open the gallery yet. Stay on the camera’s Wi-Fi and try again."
         } catch {
             self.error = "Couldn’t open the gallery: \(String(describing: error)). Stay on the camera’s Wi-Fi and try again."
+        }
+    }
+
+    func openRemoteSettingsOnExistingWiFi() async {
+        guard !busy, session == nil else { return }
+        busy = true; error = nil
+        initializationMode = .remoteShooting
+        defer { finishOperation() }
+        do {
+            for attempt in 0..<5 {
+                if try await openConnection(
+                    to: DiscoveredCamera(host: "192.168.0.1", port: FujiWire.commandPort),
+                    waitForRoute: true
+                ) {
+                    return
+                }
+                guard attempt < 4 else { break }
+                try await Task.sleep(for: .seconds(1))
+            }
+            self.error = "Couldn’t connect for remote settings yet. Stay on the camera’s Wi-Fi and try again."
+        } catch {
+            self.error = "Couldn’t open remote settings: \(String(describing: error))."
+        }
+    }
+
+    func switchToRemoteMode() async throws -> [UInt16: DevicePropertyDescription] {
+        let descriptions = try await performPropertyOperation { controller in
+            try await controller.enterXAppRemoteShooting()
+        }
+        xAppRemoteModeActive = true
+        return descriptions
+    }
+
+    func switchToGalleryModeIfNeeded() async {
+        guard xAppRemoteModeActive else { return }
+        do {
+            try await performPropertyOperation { controller in
+                try await controller.exitXAppRemoteShooting()
+            }
+            xAppRemoteModeActive = false
+        } catch {
+        }
+    }
+
+    func performPropertyOperation<T>(
+        _ body: (any CameraPropertyControlling) async throws -> T
+    ) async throws -> T {
+        while busy || authorizing {
+            try Task.checkCancellation()
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        guard let controller = session as? any CameraPropertyControlling else {
+            throw PTPError.response(ResponseCode.operationNotSupported.rawValue)
+        }
+        busy = true
+        defer { finishOperation() }
+        do {
+            return try await body(controller)
+        } catch {
+            if let ptp = error as? PTPError {
+                if case .response = ptp {
+                } else {
+                    await connectionLost(ptp)
+                }
+            }
+            throw error
         }
     }
 
@@ -396,21 +491,102 @@ final class CameraModel {
     }
 
     func loadObjects() async {
-        guard !busy, !authorizing, let session else { return }
-        busy = true; error = nil
-        defer { finishOperation() }
+        if xAppRemoteModeActive {
+            await switchToGalleryModeIfNeeded()
+        }
+        guard !loadingGallery, !busy, !authorizing, let initialSession = session else { return }
+        let generation = connectionGeneration
+        loadingGallery = true
+        error = nil
+        loadingObjectsCount = nil
+        defer {
+            loadingGallery = false
+            loadingObjectsCount = nil
+        }
+        let handles: [UInt32]
+        busy = true
         do {
-            var values: [CameraObject] = []
-            for id in try await session.getObjectHandles(storageID: .max) {
-                values.append(CameraObject(id: id, info: try await session.getObjectInfo(id)))
+            handles = try await initialSession.getObjectHandles(storageID: .max)
+            finishOperation()
+        } catch {
+            finishOperation()
+            await handleCameraError(error)
+            return
+        }
+        guard generation == connectionGeneration, !xAppRemoteModeActive else { return }
+        loadingObjectsCount = handles.count
+        galleryRevision += 1
+        let revision = galleryRevision
+        previews.removeAllObjects()
+        thumbnails.removeAllObjects()
+        missingThumbnails.removeAll()
+        thumbnailRevision += 1
+        objects = []
+        selected.formIntersection(handles)
+        if handles.isEmpty {
+            return
+        }
+        var values: [CameraObject] = []
+        values.reserveCapacity(handles.count)
+        var cursor = 0
+        var isFirstBatch = true
+        do {
+            while cursor < handles.count {
+                let batchSize = isFirstBatch ? 8 : 12
+                isFirstBatch = false
+                let end = min(cursor + batchSize, handles.count)
+                var batchObjects: [CameraObject] = []
+                batchObjects.reserveCapacity(end - cursor)
+                for index in cursor..<end {
+                    guard let activeSession = try await waitForGallerySlot(generation: generation, revision: revision) else {
+                        return
+                    }
+                    busy = true
+                    let info: ObjectInfo
+                    do {
+                        info = try await activeSession.getObjectInfo(handles[index])
+                        finishOperation()
+                    } catch {
+                        finishOperation()
+                        throw error
+                    }
+                    let object = CameraObject(id: handles[index], info: info)
+                    values.append(object)
+                    batchObjects.append(object)
+                }
+                guard generation == connectionGeneration, revision == galleryRevision else { return }
+                objects = values
+                cursor = end
+                for object in batchObjects {
+                    guard (try await waitForGallerySlot(generation: generation, revision: revision)) != nil else {
+                        return
+                    }
+                    if cachedThumbnail(for: object) != nil || missingThumbnails.contains(object.id) || thumbnailUnsupported {
+                        continue
+                    }
+                    _ = await thumbnail(for: object)
+                }
             }
-            objects = values
-            galleryRevision += 1
-            previews.removeAllObjects()
-            thumbnails.removeAllObjects()
-            missingThumbnails.removeAll()
-            selected.formIntersection(values.map(\.id))
-        } catch { await handleCameraError(error) }
+        } catch is CancellationError {
+        } catch {
+            await handleCameraError(error)
+        }
+    }
+
+    private func waitForGallerySlot(generation: Int, revision: Int) async throws -> (any CameraConnection)? {
+        while busy || authorizing || isBackgrounded || readingPreview || previewRequest != nil {
+            try Task.checkCancellation()
+            if generation != connectionGeneration || revision != galleryRevision || xAppRemoteModeActive || session == nil {
+                return nil
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        try Task.checkCancellation()
+        guard generation == connectionGeneration,
+              revision == galleryRevision,
+              !xAppRemoteModeActive,
+              let session else { return nil }
+        return session
     }
 
     func cachedPreview(for object: CameraObject) -> UIImage? {
@@ -449,6 +625,7 @@ final class CameraModel {
                 let data = try await session.getThumbnail(object.id)
                 if let image = Self.decodeImage(CGImageSourceCreateWithData(data as CFData, nil), maxPixels: 240) {
                     thumbnails.setObject(image, forKey: key)
+                    thumbnailRevision += 1
                     return image
                 }
                 missingThumbnails.insert(object.id)
@@ -518,17 +695,22 @@ final class CameraModel {
                 } else {
                     try await session.getObject(object.id) { try await buffer.append($0) }
                 }
+                if let metadata = await buffer.metadata {
+                    onPhotoMetadata?(metadata)
+                }
                 guard request.wanted, revision == galleryRevision else { throw CancellationError() }
                 let image = try await buffer.finish(purpose: purpose)
                 await buffer.remove()
                 guard request.wanted, revision == galleryRevision else { throw CancellationError() }
                 if purpose == .prefetch, let image {
                     thumbnails.setObject(image, forKey: key)
+                    thumbnailRevision += 1
                 } else if purpose == .display, let image, let cg = image.cgImage {
                     if cachedThumbnail(for: object) == nil,
                        let small = await image.byPreparingThumbnail(ofSize: CGSize(width: 240, height: 240)) {
                         guard request.wanted, revision == galleryRevision else { throw CancellationError() }
                         thumbnails.setObject(small, forKey: key)
+                        thumbnailRevision += 1
                     }
                     previews.setObject(image, forKey: key, cost: cg.bytesPerRow * cg.height)
                 }
@@ -655,8 +837,10 @@ final class CameraModel {
                 let file = try TransferFile(filename: object.info.filename)
                 do {
                     let priorBytes = savedBytes
+                    let sample = HeaderSampleCollector(limit: 65_536)
                     try await session.getObject(object.id) { [weak self] chunk in
                         try await file.write(chunk)
+                        await sample.append(chunk)
                         await self?.advance(object: object, count: chunk.count, priorBytes: priorBytes, total: total)
                     }
                     try await file.finish()
@@ -665,6 +849,8 @@ final class CameraModel {
                         throw ImportFailure(message: "\(object.info.filename): \(object.isRAW ? "RAW may not be supported by Photos on this device. " : "")\(error.localizedDescription)")
                     }
                     await file.remove()
+                    let headerData = await sample.snapshot()
+                    onPhotoImported?(UInt64(object.info.size), headerData)
                     savedBytes += UInt64(object.info.size); saved += 1
                     completed.insert(object.id)
                     selected.remove(object.id)
@@ -685,14 +871,36 @@ final class CameraModel {
     }
 
     func disconnect() async {
+        if loadingGallery {
+            previewRequest?.wanted = false
+            while busy {
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+        }
         guard !busy else { return }
-        busy = true; error = nil
+        busy = true; error = nil; disconnectNotice = nil
         defer { finishOperation() }
         let camera = session
+        let wasRemote = xAppRemoteModeActive
         resumeCamera = nil
         clearConnection()
         do { try await camera?.close() } catch { self.error = String(describing: error) }
-        pairing.releaseBluetooth()
+        await pairing.sendReturnToShootingOverBLE()
+        if wasRemote {
+            disconnectNotice = "Disconnected and left camera Wi-Fi. Press DISP/BACK on your camera if its screen is still waiting."
+        }
+    }
+
+    func returnCameraToShooting() async {
+        guard !busy else { return }
+        if session != nil {
+            await disconnect()
+            return
+        }
+        busy = true; error = nil; disconnectNotice = nil
+        defer { finishOperation() }
+        await pairing.sendReturnToShootingOverBLE(allowReconnect: true)
+        disconnectNotice = "Sent stop signal and left camera Wi-Fi. Press DISP/BACK on your camera if its screen is still waiting."
     }
 
     private static func transportFailure(_ error: Error) -> String {
@@ -706,6 +914,7 @@ final class CameraModel {
         keepaliveTask?.cancel(); keepaliveTask = nil
         telemetryTask?.cancel(); telemetryTask = nil; session = nil
         connectedCamera = nil
+        xAppRemoteModeActive = false
         device = nil; battery = nil; storages = []; objects = []; selected = []
         galleryRevision += 1
         previews.removeAllObjects()
@@ -718,4 +927,23 @@ final class CameraModel {
 struct ImportFailure: LocalizedError {
     let message: String
     var errorDescription: String? { message }
+}
+
+private actor HeaderSampleCollector {
+    private let limit: Int
+    private var buffer = Data()
+
+    init(limit: Int) {
+        self.limit = limit
+    }
+
+    func append(_ chunk: Data) {
+        guard buffer.count < limit else { return }
+        let remaining = limit - buffer.count
+        buffer.append(chunk.prefix(remaining))
+    }
+
+    func snapshot() -> Data {
+        buffer
+    }
 }

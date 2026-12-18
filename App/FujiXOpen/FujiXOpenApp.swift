@@ -40,6 +40,8 @@ struct FujiXOpenApp: App {
 
 struct ContentView: View {
     @Bindable var model: CameraModel
+    @State private var settings = CameraSettingsStore()
+    @State private var statsStore = CameraStatsStore()
     @State private var showPairing = false
     @State private var reconnecting = false
     @State private var showManual = false
@@ -55,7 +57,7 @@ struct ContentView: View {
             } else if model.device == nil {
                 NavigationStack { connectView }
             } else {
-                NavigationStack { photos }
+                connectedTabs
             }
         }
         .tint(.teal)
@@ -77,14 +79,61 @@ struct ContentView: View {
             CameraPhotoPreview(model: model, objects: model.visibleObjects, initial: object.id, openedAt: previewOpenedAt)
                 .tint(.teal)
         }
+        .onAppear {
+            model.onPhotoImported = { byteCount, sampleData in
+                statsStore.recordImportedPhoto(
+                    byteCount: byteCount,
+                    sampleData: sampleData,
+                    fallbackName: model.device?.model ?? model.pairing.savedCamera?.name
+                )
+            }
+            model.onPhotoMetadata = { metadata in
+                statsStore.recordShotMetadata(
+                    metadata,
+                    fallbackName: model.device?.model ?? model.pairing.savedCamera?.name
+                )
+            }
+        }
         .onChange(of: model.device != nil) { _, connected in
             if connected {
                 showPairing = false
                 showManual = false
+                if let device = model.device {
+                    statsStore.recordConnection(
+                        device: device,
+                        battery: model.battery,
+                        storages: model.storages,
+                        fallbackName: model.pairing.savedCamera?.name
+                    )
+                }
             } else {
                 previewObject = nil
                 showCameraDetails = false
+                settings.resetSessionState()
             }
+        }
+        .onChange(of: model.galleryRevision) { _, _ in
+            guard model.device != nil else { return }
+            statsStore.recordGallery(
+                objects: model.objects,
+                fallbackName: model.device?.model ?? model.pairing.savedCamera?.name
+            )
+        }
+        .onChange(of: model.battery) { _, newBattery in
+            statsStore.recordBattery(newBattery)
+        }
+    }
+
+    private var connectedTabs: some View {
+        TabView {
+            NavigationStack { photos }
+                .tabItem { Label("Photos", systemImage: "photo.on.rectangle") }
+            NavigationStack { CameraSettingsView(model: model, settings: settings) }
+                .tabItem { Label("Settings", systemImage: "slider.horizontal.3") }
+            NavigationStack { ExposurePresetsView(model: model, settings: settings) }
+                .tabItem { Label("Presets", systemImage: "sparkles") }
+            NavigationStack { CameraBackupsView(model: model, settings: settings) }
+                .tabItem { Label("Backups", systemImage: "externaldrive.badge.timemachine") }
         }
     }
 
@@ -97,32 +146,17 @@ struct ContentView: View {
     }
 
     private var connectView: some View {
-        CenteredCameraLayout {
-            VStack(spacing: 24) {
-                VStack(spacing: 14) {
-                    Image("FujiStamp")
-                        .resizable()
-                        .scaledToFit()
-                        .frame(width: 160, height: 160)
-                        .accessibilityHidden(true)
-                    Text("Fuji Kit").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
-                    Text("For Fujifilm cameras that use the XApp connection workflow.")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                }
-                let camera = model.pairing.savedCamera
-                CameraPrimaryButton {
-                    reconnecting = camera != nil; showPairing = true
-                } label: {
-                    Label(camera.map { "Connect to \($0.name ?? "camera")" } ?? "Pair a camera",
-                          systemImage: camera == nil ? "plus" : "camera.fill")
-                }
-                .disabled(model.busy)
-                if model.busy { ProgressView("Connecting…") }
-                errorSection
+        CameraHomeDashboardView(
+            model: model,
+            statsStore: statsStore,
+            onPrimaryConnect: {
+                reconnecting = model.pairing.savedCamera != nil
+                showPairing = true
+            },
+            onManualWiFi: {
+                showManual = true
             }
-        }
+        )
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -130,9 +164,13 @@ struct ContentView: View {
                     Button("Open gallery on camera Wi-Fi", systemImage: "wifi") {
                         Task { await model.openGalleryOnExistingWiFi() }
                     }
+                    Button("Open remote settings on camera Wi-Fi", systemImage: "slider.horizontal.3") {
+                        Task { await model.openRemoteSettingsOnExistingWiFi() }
+                    }
                     Button("Connect manually over Wi-Fi", systemImage: "network") { showManual = true }
-                    if model.pairing.savedCamera != nil {
-                        Button("Forget camera", systemImage: "trash", role: .destructive) {
+                    if model.pairing.savedCamera != nil || statsStore.stats != nil {
+                        Button("Forget camera & stats", systemImage: "trash", role: .destructive) {
+                            statsStore.clear()
                             Task { await model.pairing.forget() }
                         }
                     }
@@ -255,19 +293,24 @@ struct ContentView: View {
                 ForEach(model.visibleObjects) { object in
                     photoRow(object).cameraCard()
                 }
-                if model.objects.isEmpty && !model.busy && model.error == nil {
+                if model.objects.isEmpty && !model.loadingGallery && !model.busy && model.error == nil {
                     emptyGallery("No photos on this camera.")
                 } else if !model.objects.isEmpty && model.visibleObjects.isEmpty {
                     emptyGallery("No \(model.filter.rawValue) photos.")
                 }
                 if model.authorizing {
                     ProgressView("Preparing to save…")
-                } else if model.busy && !model.loadingThumbnail {
-                    if !model.fileProgress.isEmpty && model.transferSummary == nil {
-                        ProgressView("Saving photos…", value: model.overallProgress)
+                } else if !model.fileProgress.isEmpty && model.transferSummary == nil && model.busy {
+                    ProgressView("Saving photos…", value: model.overallProgress)
+                } else if model.loadingGallery {
+                    if let total = model.loadingObjectsCount, total > 0 {
+                        ProgressView("Loading photos (\(model.objects.count) of \(total))…", value: Double(model.objects.count), total: Double(total))
+                            .monospacedDigit()
                     } else {
-                        ProgressView(model.objects.isEmpty ? "Loading photos…" : "Working…")
+                        ProgressView("Loading photos…")
                     }
+                } else if model.busy && !model.loadingThumbnail {
+                    ProgressView(model.objects.isEmpty ? "Loading photos…" : "Working…")
                 }
                 if let summary = model.transferSummary {
                     Label(summary, systemImage: model.error == nil ? "checkmark.circle.fill" : "exclamationmark.circle")
@@ -294,7 +337,7 @@ struct ContentView: View {
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button("Refresh", systemImage: "arrow.clockwise") { Task { await model.loadObjects() } }
-                    .disabled(model.busy || model.authorizing)
+                    .disabled(model.loadingGallery || model.busy || model.authorizing)
                 Menu {
                     Button("Camera details", systemImage: "camera") { showCameraDetails = true }
                     if diagnosticsEnabled {
@@ -302,7 +345,7 @@ struct ContentView: View {
                     }
                     Button("Disconnect", systemImage: "wifi.slash", role: .destructive) {
                         Task { await model.disconnect() }
-                    }.disabled(model.busy)
+                    }.disabled(model.busy && !model.loadingGallery)
                 } label: {
                     Label("Camera options", systemImage: "ellipsis")
                 }
@@ -336,7 +379,7 @@ struct ContentView: View {
                 }
                 .buttonStyle(.borderless)
                 .accessibilityLabel(selected ? "Deselect \(object.info.filename)" : "Select \(object.info.filename)")
-                .disabled((model.busy && !model.loadingThumbnail && !model.readingPreview) || model.authorizing)
+                .disabled((model.busy && !model.loadingThumbnail && !model.readingPreview && !model.loadingGallery) || model.authorizing)
             }
             Button {
                 previewOpenedAt = .now
