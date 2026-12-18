@@ -78,30 +78,18 @@ struct CameraBackupsView: View {
     }
 
     private var galleryModeBanner: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .top, spacing: 10) {
-                Image(systemName: "info.circle.fill")
-                    .foregroundStyle(.teal)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Connected in Gallery Mode")
-                        .font(.subheadline.weight(.semibold))
-                    Text("Inspect, rename, and export saved backups here. Switch to Remote Shooting mode to capture or restore settings.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.leading)
-                }
-                Spacer(minLength: 0)
-            }
-            Button {
-                Task { await settings.switchToRemoteMode(on: model) }
-            } label: {
-                Label("Switch to Remote Shooting", systemImage: "slider.horizontal.3")
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "info.circle.fill")
+                .foregroundStyle(.teal)
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Connected in Gallery Mode")
                     .font(.subheadline.weight(.semibold))
-                    .frame(maxWidth: .infinity)
+                Text("Inspect, rename, and export saved backups here. Live settings capture and restore aren’t available in XApp Gallery mode.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.leading)
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.regular)
-            .disabled(model.busy || settings.loading)
+            Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .cameraCard()

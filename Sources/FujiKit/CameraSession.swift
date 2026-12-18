@@ -446,7 +446,6 @@ public actor CameraSession {
         var result: [UInt16: DevicePropertyDescription] = [:]
         _ = try await performTransaction {
             if !self.xAppRemoteActive {
-                try await self.setProperty16(.cameraState, value: UInt16(FujiCameraState.remoteAccess.rawValue))
                 try await self.setProperty16(.clientState, value: FujiClientMode.xAppRemoteLiveView.rawValue)
                 let versionData = try await self.property(.remoteExVersion)
                 _ = try await self.operation(
