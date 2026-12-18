@@ -806,14 +806,11 @@ final class CameraModel {
         busy = true; error = nil
         defer { finishOperation() }
         let camera = session
-        let wasRemote = xAppRemoteModeActive
         resumeCamera = nil
         clearConnection()
-        if wasRemote, let controller = camera as? any CameraPropertyControlling {
-            try? await controller.exitXAppRemoteShooting()
-        }
         do { try await camera?.close() } catch { self.error = String(describing: error) }
         pairing.releaseBluetooth()
+        await pairing.disconnectCameraWiFi()
     }
 
     private static func transportFailure(_ error: Error) -> String {

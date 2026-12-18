@@ -661,6 +661,11 @@ public actor CameraSession {
         }
         trace("Local session close requested")
         if ready {
+            if let captureTx = openCaptureTransactionID {
+                openCaptureTransactionID = nil
+                xAppRemoteActive = false
+                _ = try? await perform(.terminateOpenCapture, parameters: [captureTx])
+            }
             do {
                 _ = try await perform(.closeSession)
             } catch {
@@ -671,6 +676,8 @@ public actor CameraSession {
             }
         }
         ready = false
+        xAppRemoteActive = false
+        openCaptureTransactionID = nil
         await wire.close()
         await publish(.disconnected)
         for continuation in subscribers.values {

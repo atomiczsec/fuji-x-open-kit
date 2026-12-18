@@ -395,6 +395,13 @@ final class CameraPairing {
         bluetooth.disconnect()
     }
 
+    func disconnectCameraWiFi() async {
+        if let ssid = savedCamera?.ssid, !ssid.isEmpty {
+            trace.record("Leaving camera Wi-Fi network")
+            await wifi?.removeConfiguration(forSSID: ssid)
+        }
+    }
+
     private func trackBluetooth(_ peripheral: any GATTPeripheral, kind: FujiBLEKind) async {
         self.peripheral = peripheral; peripheralKind = kind
         hasBluetoothLink = true
