@@ -184,6 +184,7 @@ final class CameraModel {
     var fileProgress: [UInt32: Double] = [:]
     var overallProgress: Double = 0
     var transferSummary: String?
+    var disconnectNotice: String?
     private(set) var loadingThumbnail = false
     private(set) var galleryRevision = 0
     private(set) var loadingObjectsCount: Int?
@@ -308,7 +309,7 @@ final class CameraModel {
 
     func connect(_ candidate: DiscoveredCamera) async {
         guard !busy, session == nil else { return }
-        busy = true; error = nil
+        busy = true; error = nil; disconnectNotice = nil
         initializationMode = .wirelessCommunication
         defer { finishOperation() }
         do { try await openConnection(to: candidate) }
@@ -321,7 +322,7 @@ final class CameraModel {
 
     func connectGallery(waitForRoute: Bool) async throws -> Bool {
         guard !busy, session == nil else { throw PTPError.busy }
-        busy = true; error = nil
+        busy = true; error = nil; disconnectNotice = nil
         initializationMode = .bluetoothXApp
         defer { finishOperation() }
         return try await openConnection(to: DiscoveredCamera(host: "192.168.0.1", port: FujiWire.commandPort),
@@ -803,24 +804,17 @@ final class CameraModel {
 
     func disconnect() async {
         guard !busy else { return }
-        busy = true; error = nil
+        busy = true; error = nil; disconnectNotice = nil
         defer { finishOperation() }
         let camera = session
+        let wasRemote = xAppRemoteModeActive
         resumeCamera = nil
         clearConnection()
         do { try await camera?.close() } catch { self.error = String(describing: error) }
         await pairing.sendReturnToShootingOverBLE()
-    }
-
-    func returnCameraToShooting() async {
-        guard !busy else { return }
-        if session != nil {
-            await disconnect()
-            return
+        if wasRemote {
+            disconnectNotice = "Disconnected and left camera Wi-Fi. Press DISP/BACK on your camera if its screen is still waiting."
         }
-        busy = true; error = nil
-        defer { finishOperation() }
-        await pairing.sendReturnToShootingOverBLE()
     }
 
     private static func transportFailure(_ error: Error) -> String {

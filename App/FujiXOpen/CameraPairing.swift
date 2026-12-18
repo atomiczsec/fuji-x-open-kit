@@ -405,29 +405,14 @@ final class CameraPairing {
     func sendReturnToShootingOverBLE() async {
         if let peripheral {
             let driver = FujiBLEDriver(peripheral: peripheral, trace: trace.reporter("BLE"))
-            try? await driver.stopWiFi()
-            releaseBluetooth()
-            await disconnectCameraWiFi()
-            return
+            await withTaskGroup(of: Void.self) { group in
+                group.addTask { try? await driver.stopWiFi() }
+                group.addTask { try? await Task.sleep(for: .seconds(2)) }
+                _ = await group.next()
+                group.cancelAll()
+            }
         }
-        guard !isWorking, let savedCamera else {
-            await disconnectCameraWiFi()
-            return
-        }
-        progress = .diagnosing
-        defer {
-            progress = nil
-            releaseBluetooth()
-        }
-        do {
-            let (camera, peripheral) = try await bluetooth.reconnect(savedCamera)
-            await trackBluetooth(peripheral, kind: camera.kind)
-            let driver = FujiBLEDriver(peripheral: peripheral, trace: trace.reporter("BLE"))
-            try await driver.pair(kind: camera.kind, clientName: "Fuji X Open")
-            try? await driver.stopWiFi()
-        } catch {
-            recordBluetoothFailure(error)
-        }
+        releaseBluetooth()
         await disconnectCameraWiFi()
     }
 
