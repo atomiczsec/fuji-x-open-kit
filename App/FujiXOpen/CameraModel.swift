@@ -361,6 +361,33 @@ final class CameraModel {
         }
     }
 
+    func switchToRemoteMode() async {
+        guard !busy else { return }
+        let target = connectedCamera ?? DiscoveredCamera(host: "192.168.0.1", port: FujiWire.commandPort)
+        busy = true
+        error = nil
+        defer { finishOperation() }
+        let previousSession = session
+        resumeCamera = nil
+        clearConnection()
+        try? await previousSession?.close()
+        initializationMode = .remoteShooting
+        do {
+            for attempt in 0..<3 {
+                if try await openConnection(to: target, waitForRoute: true) {
+                    return
+                }
+                guard attempt < 2 else { break }
+                try await Task.sleep(for: .milliseconds(700))
+            }
+            pairing.releaseBluetooth()
+            self.error = "Gallery session closed. Start Remote Shooting Wi-Fi on your camera, then open ⋯ → Open remote settings on camera Wi-Fi."
+        } catch {
+            pairing.releaseBluetooth()
+            self.error = "This camera’s Gallery Wi-Fi doesn’t allow live exposure control. Start Remote Shooting Wi-Fi on the camera, then tap ⋯ → Open remote settings on camera Wi-Fi."
+        }
+    }
+
     func performPropertyOperation<T>(
         _ body: (any CameraPropertyControlling) async throws -> T
     ) async throws -> T {

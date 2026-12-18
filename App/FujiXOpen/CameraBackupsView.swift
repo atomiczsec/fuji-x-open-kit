@@ -78,18 +78,30 @@ struct CameraBackupsView: View {
     }
 
     private var galleryModeBanner: some View {
-        HStack(alignment: .top, spacing: 10) {
-            Image(systemName: "info.circle.fill")
-                .foregroundStyle(.teal)
-            VStack(alignment: .leading, spacing: 3) {
-                Text("Connected in Gallery Mode")
-                    .font(.subheadline.weight(.semibold))
-                Text("Inspect, rename, and export saved backups here. Connect in Remote Shooting mode to capture or restore camera settings.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.leading)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "info.circle.fill")
+                    .foregroundStyle(.teal)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Connected in Gallery Mode")
+                        .font(.subheadline.weight(.semibold))
+                    Text("Inspect, rename, and export saved backups here. Switch to Remote Shooting mode to capture or restore settings.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.leading)
+                }
+                Spacer(minLength: 0)
             }
-            Spacer(minLength: 0)
+            Button {
+                Task { await model.switchToRemoteMode() }
+            } label: {
+                Label("Switch to Remote Shooting", systemImage: "slider.horizontal.3")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.regular)
+            .disabled(model.busy)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .cameraCard()

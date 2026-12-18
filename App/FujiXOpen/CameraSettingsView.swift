@@ -104,10 +104,16 @@ struct CameraSettingsView: View {
                 .foregroundStyle(.teal)
             Text("Connected in Gallery Mode")
                 .font(.headline)
-            Text("Your camera’s Wi-Fi is currently in XApp Gallery mode for fast photo browsing and import. Live exposure controls require a Remote Shooting Wi-Fi session, while Presets and Backups stay available anytime.")
+            Text("Your camera’s Wi-Fi is currently in XApp Gallery mode for fast photo browsing and import. Switch to Remote Shooting mode to adjust live exposure settings.")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
+            CameraPrimaryButton {
+                Task { await model.switchToRemoteMode() }
+            } label: {
+                Label("Switch to Remote Shooting", systemImage: "slider.horizontal.3")
+            }
+            .disabled(model.busy)
             HStack(spacing: 10) {
                 Button {
                     showCompatibility = true
@@ -122,7 +128,8 @@ struct CameraSettingsView: View {
                     Label("Check Again", systemImage: "arrow.clockwise")
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.bordered)
+                .disabled(model.busy || settings.loading)
             }
         }
         .cameraCard()
